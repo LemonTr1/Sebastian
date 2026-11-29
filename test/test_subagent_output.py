@@ -94,7 +94,8 @@ with redirect_stdout(buf4):
     wait_completed(brain, bg_id2)
 brain_events = WAKE_QUEUE.drain(brain.inbox_id)
 out4 = buf4.getvalue()
-check("brain background printed", "[background] 后台任务启动" in out4 and "[background done]" in out4, repr(out4[:160]))
+check("brain background start printed", "[background] 后台任务启动" in out4, repr(out4[:160]))
+check("brain background done silent", "[background done]" not in out4, repr(out4[:160]))
 check("brain background event queued", len(brain_events) == 1, str(len(brain_events)))
 
 WAKE_QUEUE.clear()

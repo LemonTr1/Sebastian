@@ -16,6 +16,7 @@ class WakeEvent:
     owner: str
     kind: str       # "cron" / "background"
     content: str    # 直接注入上下文的 user 消息
+    label: str = "" # 终端展示用的简述（如 cron 的 id + 描述）
 
 
 class WakeQueue:
@@ -39,6 +40,14 @@ class WakeQueue:
     def pending_kinds(self, owner: str) -> set[str]:
         with self._lock:
             return {e.kind for e in self._events if e.owner == owner}
+
+    def peek(self, owner: str, kind: str | None = None) -> list[WakeEvent]:
+        """只读查看待处理事件，不取走"""
+        with self._lock:
+            return [
+                e for e in self._events
+                if e.owner == owner and (kind is None or e.kind == kind)
+            ]
 
     def has_pending(self, owner: str, kind: str | None = None) -> bool:
         with self._lock:

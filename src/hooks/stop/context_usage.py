@@ -1,6 +1,7 @@
 from src.hooks.hooks_registry import get_hooks_registry
 import typer
 from src.config import CONTEXT_WINDOW
+from src.utils import ui_redraw
 from src.utils.compaction_pipeline import estimate_messages
 
 
@@ -20,12 +21,14 @@ def show_context_usage():
     elif ratio >= 0.75:
         color = typer.colors.YELLOW
     else:
-        color = typer.colors.WHITE
+        color = typer.colors.BRIGHT_BLACK
 
-    typer.echo(typer.style(
-        f"\n[上下文占用：{used:,} / {window:,} tokens ({ratio:.1%})]",
-        fg=color,
-    ))
+    # 与 summarize_tokens 的 [tokens: ...]/[time: ...] 拼在同一行；emit 保留 ANSI 颜色
+    ui_redraw.emit(
+        typer.style(f"[ctx: {ratio:.1%}]    ", fg=color),
+        nl=False,
+        allow_ansi=True,
+    )
     return None
 
 

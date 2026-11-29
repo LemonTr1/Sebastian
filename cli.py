@@ -6,7 +6,6 @@ os.environ['http_proxy'] = ''
 os.environ['https_proxy'] = ''
 os.environ['all_proxy'] = ''
 
-import re
 import select
 import sys
 
@@ -30,9 +29,180 @@ import json
 from src.utils.compaction_pipeline import compact_history, message_without_images
 from src.utils.agent_mode import AGENT_MODE
 from src.utils import ui_redraw
-from src.utils.interaction import TERMINAL_IO_LOCK
+from src.utils.interaction import (
+    TERMINAL_IO_LOCK,
+    sanitize,
+    set_confirm_handler,
+    set_question_handler,
+)
 from src.utils.wake_queue import WAKE_QUEUE
 logger = get_log()
+
+_PENDING_LOCK = threading.Lock()
+_PENDING = None
+
+
+def _divider() -> str:
+    """固定长度的输出分隔线。"""
+    return "-" * 60
+
+
+class _PendingInteraction:
+    """由 Agent 线程发起、由主输入循环回答的审批/提问。"""
+
+    def __init__(self, kind: str, timeout: float, options: list | None = None):
+        self.kind = kind
+        self.timeout = timeout
+        self.options = list(options or [])
+        self.event = threading.Event()
+        self.result = None
+
+
+def _input_prompt() -> str:
+    if AGENT_MODE.is_plan():
+        return "[PLAN]> "
+    if AGENT_MODE.is_auto():
+        return "[YOLO]> "
+    return "> "
+
+
+def _format_pending_args(tool_args: dict | None) -> str:
+    try:
+        text = json.dumps(tool_args or {}, ensure_ascii=False, indent=2)
+    except Exception:
+        text = str(tool_args or {})
+    text = sanitize(text)
+    if len(text) > 1200:
+        text = text[:1200] + "\n...(参数过长已截断)"
+    return text
+
+
+def _yellow(text: str) -> str:
+    return typer.style(text, fg=typer.colors.YELLOW, bold=True) if text else text
+
+
+def _emit_hitl(text: str = "") -> None:
+    # allow_ansi=True：提示符活跃时 ui_redraw 默认会剥离 ANSI，导致审批块没有颜色
+    ui_redraw.emit(_yellow(text), allow_ansi=True, nl=True)
+
+
+def _request_confirm(tool_name, tool_args=None, timeout=None, agent_name=None) -> bool:
+    """Agent 线程调用：打印审批块，等主输入循环把 y/n 写回。"""
+    wait_seconds = timeout if timeout and timeout > 0 else 120
+    pending = _PendingInteraction("confirm", wait_seconds)
+    global _PENDING
+    with _PENDING_LOCK:
+        _PENDING = pending
+    try:
+        _emit_hitl("")
+        _emit_hitl(f"[审批] {sanitize(agent_name or 'Agent')} 请求执行工具：{sanitize(tool_name)}")
+        _emit_hitl(_divider())
+        _emit_hitl(_format_pending_args(tool_args))
+        _emit_hitl(_divider())
+        _emit_hitl(f"回复 y 允许 / n 拒绝（{wait_seconds} 秒超时默认拒绝）")
+
+        pending.event.wait(wait_seconds)
+        with _PENDING_LOCK:
+            if _PENDING is pending:
+                _PENDING = None
+        if pending.result is None:
+            _emit_hitl("[审批] 超时，已拒绝")
+            return False
+        approved = bool(pending.result)
+        _emit_hitl("[审批] 已允许" if approved else "[审批] 已拒绝")
+        return approved
+    finally:
+        with _PENDING_LOCK:
+            if _PENDING is pending:
+                _PENDING = None
+
+
+def _request_question(question, options=None, timeout=None) -> dict:
+    """Agent 线程调用：打印提问块，等主输入循环写回答案。"""
+    wait_seconds = timeout if timeout and timeout > 0 else 300
+    opts = list(options or [])
+    pending = _PendingInteraction("question", wait_seconds, opts)
+    global _PENDING
+    with _PENDING_LOCK:
+        _PENDING = pending
+    try:
+        _emit_hitl("")
+        _emit_hitl("[提问] Agent 需要你的回答：")
+        _emit_hitl(_divider())
+        _emit_hitl(sanitize(question))
+        for index, option in enumerate(opts, 1):
+            _emit_hitl(f"  {index}) {sanitize(option)}")
+        _emit_hitl(f"回答（编号或文本，{wait_seconds} 秒超时）")
+
+        pending.event.wait(wait_seconds)
+        with _PENDING_LOCK:
+            if _PENDING is pending:
+                _PENDING = None
+        if pending.result is None:
+            _emit_hitl("[提问] 超时")
+            return {
+                "status": "timeout",
+                "answer": None,
+                "selected_option": None,
+                "is_free_text": False,
+                "error": "用户在等待时间内未作答",
+            }
+        return pending.result
+    finally:
+        with _PENDING_LOCK:
+            if _PENDING is pending:
+                _PENDING = None
+
+
+def _resolve_pending(text: str) -> bool:
+    """主输入循环调用：如果当前有审批/提问，返回 True 表示已消费本次输入。"""
+    global _PENDING
+    with _PENDING_LOCK:
+        pending = _PENDING
+    if pending is None:
+        return False
+
+    raw = (text or "").strip()
+    if pending.kind == "confirm":
+        lowered = raw.lower()
+        if lowered in ("y", "yes"):
+            pending.result = True
+        elif lowered in ("n", "no"):
+            pending.result = False
+        else:
+            typer.echo("请输入 y 允许，或 n 拒绝")
+            return True
+        pending.event.set()
+        with _PENDING_LOCK:
+            if _PENDING is pending:
+                _PENDING = None
+        return True
+
+    if not raw:
+        typer.echo("回答不能为空，请重新输入")
+        return True
+
+    selected = None
+    is_free_text = True
+    if pending.options and raw.isdigit():
+        index = int(raw)
+        if 1 <= index <= len(pending.options):
+            selected = pending.options[index - 1]
+            raw = selected
+            is_free_text = False
+    pending.result = {
+        "status": "answered",
+        "answer": raw,
+        "selected_option": selected,
+        "is_free_text": is_free_text,
+        "error": None,
+    }
+    pending.event.set()
+    with _PENDING_LOCK:
+        if _PENDING is pending:
+            _PENDING = None
+    return True
+
 
 # 注意：brain_agent / CRON_SCHEDULE / start_cron_scheduler / hooks_registry
 # 不在模块顶层导入，而是在使用它们的函数内局部导入——
@@ -52,9 +222,10 @@ def _stdin_pending() -> bool:
         return False
 
 
-def read_user_message(prompt: str) -> str:
+def read_user_message(prompt) -> str:
     """Read one user turn: drain pasted extra lines, honor trailing '\\' continuation.
 
+    prompt 可以是字符串，也可以是每次渲染时重新求值的 callable。
     输入优先走 prompt_toolkit（斜杠命令实时补全）；非 TTY/未安装时回退 readline。
     粘贴的额外行与行尾 '\\' 续行逻辑保持不变。
 
@@ -159,38 +330,69 @@ def save_session(context: list, session_id: str):
     clear_session()
 
 def _process_queues_once(brain_agent) -> bool:
-    """处理一次收件箱中的 cron / 后台事件；真正运行了 Brain 返回 True"""
+    """处理一次收件箱中的 cron 事件；后台任务完成不唤醒，留给下一次用户轮次注入"""
     from src.hooks import hooks_registry
     from src.tools.toolkits.cron_schedule import CRON_SCHEDULE
 
-    if not WAKE_QUEUE.pending_kinds(brain_agent.inbox_id):
+    #只有 cron 触发唤醒；background 事件留在收件箱，等下一次用户输入时注入
+    if "cron" not in WAKE_QUEUE.pending_kinds(brain_agent.inbox_id):
         return False
+    #与用户轮次互斥：用户轮次持锁时本轮不执行，200ms 后重试
     if not CRON_SCHEDULE.agent_lock.acquire(blocking=False):
         return False
     try:
         #持锁二次检查：预检后事件可能已被用户 turn drain
         kinds = WAKE_QUEUE.pending_kinds(brain_agent.inbox_id)
-        if not kinds:
+        if "cron" not in kinds:
             return False
 
-        has_cron = "cron" in kinds
-        wake_reason = "delivering scheduled starts" if has_cron else "background task done, waking Brain"
-        typer.echo(typer.style(f"\n> [queue processor] {wake_reason}", fg=typer.colors.GREEN))
-        #定时任务在 Plan 模式下强制以 Build 模式运行（否则执行类工具被禁），执行完毕恢复原模式；
-        #纯后台结果只做汇报，不因此获得写权限
-        prev_mode = AGENT_MODE.get()
-        if has_cron and AGENT_MODE.is_plan():
-            AGENT_MODE.set(AGENT_MODE.BUILD)
-        try:
-            brain_agent.run_stream(
-                None,
-                on_token=lambda token: ui_redraw.emit_token("cron" if has_cron else "background", token),
+        logger.info("[queue processor] delivering scheduled starts")
+        #cron 唤醒的终端提示：只展示任务 id 与描述，不打印后台任务日志
+        for event in WAKE_QUEUE.peek(brain_agent.inbox_id, "cron"):
+            ui_redraw.emit(
+                typer.style(
+                    f"\n> [cron trigger] {event.label or event.content}",
+                    fg=typer.colors.GREEN,
+                ),
+                allow_ansi=True,
             )
+        #定时任务在 Plan 模式下强制以 Build 模式运行（否则执行类工具被禁），执行完毕恢复原模式
+        prev_mode = AGENT_MODE.get()
+        if AGENT_MODE.is_plan():
+            AGENT_MODE.set(AGENT_MODE.BUILD)
+
+        thinking_open = False
+
+        def on_reasoning(token: str):
+            nonlocal thinking_open
+            if not thinking_open:
+                ui_redraw.emit(
+                    typer.style("Thinking...", fg=typer.colors.BRIGHT_BLACK),
+                    allow_ansi=True,
+                )
+                thinking_open = True
+            ui_redraw.emit_reasoning_token("brain", token)
+
+        def on_token(token: str):
+            nonlocal thinking_open
+            if thinking_open:
+                ui_redraw.flush_reasoning()
+                ui_redraw.emit(_divider())
+                thinking_open = False
+            ui_redraw.emit_token("brain", token)
+
+        ui_redraw.emit(_divider())
+        try:
+            brain_agent.run_stream(None, on_token=on_token, on_reasoning=on_reasoning)
         finally:
-            ui_redraw.flush_tokens()
             AGENT_MODE.set(prev_mode)
 
-        #触发Stop钩子统计Token数
+        ui_redraw.flush_tokens()
+        if thinking_open:
+            ui_redraw.flush_reasoning()
+        ui_redraw.emit(_divider())
+
+        #Stop钩子照常执行并显示统计（与用户轮次一致）
         result = hooks_registry.get_hooks_registry().trigger_hooks("Stop")
         if result is not None:
             logger.error(f"Stop钩子触发错误：{result}")
@@ -198,14 +400,8 @@ def _process_queues_once(brain_agent) -> bool:
         typer.echo()
         return True
     except Exception as e:
-        typer.echo(
-            typer.style(
-                f"Ops！Brain_Agent出现故障：{str(e)}",
-                fg=typer.colors.RED,
-                bold=True,
-            )
-        )
         logger.error(f"Brain_Agent出现故障: {str(e)}")
+        typer.echo(typer.style(f"Ops！Brain_Agent出现故障：{str(e)}", fg=typer.colors.RED, bold=True))
         return False
     finally:
         CRON_SCHEDULE.agent_lock.release()
@@ -221,6 +417,9 @@ def wake_queue_processor_loop():
 
 def _run_chat(session_id: str):
     ui_redraw.install()
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        set_confirm_handler(_request_confirm)
+        set_question_handler(_request_question)
     from src.config import API_KEY
     if not API_KEY:
         typer.echo(typer.style(
@@ -240,7 +439,7 @@ def _run_chat(session_id: str):
     logger.info(f"{uname} 登陆系统")
     typer.echo(
         typer.style(
-            f"Welcome {uname}！I'm Sebastian. [输入 '/quit' 退出 | '/plan' 规划模式 | '/approvals' 审批执行 | '/yolo' 免审批]",
+            f"Welcome {uname}！",
             fg=typer.colors.BLUE,
             bold=True,
         )
@@ -252,7 +451,7 @@ def _run_chat(session_id: str):
 
     #初始化用户配置文件
     if not SETTINGS.is_file():
-        logger.info(f"未找到用户配置文件，将使用默认配置创建")
+        logger.info("未找到用户配置文件，将使用默认配置创建")
         try:
             with open(str(DEFAULT_SETTINGS), "r", encoding="utf-8") as f:
                 default_settings = json.load(f)
@@ -273,26 +472,84 @@ def _run_chat(session_id: str):
     #启动Scheduled Cron守护线程，在用户空闲时检查并运行定时任务
     start_cron_scheduler()
     threading.Thread(target=wake_queue_processor_loop, daemon=True).start()
-    typer.echo(typer.style(f"\n> [queue processor] Successfully start",fg=typer.colors.GREEN, bold=True))
+    typer.echo(typer.style("\n> [queue processor] Successfully start",fg=typer.colors.GREEN, bold=True))
     logger.info("Queue Processor Loop Successfully start")
+    typer.echo()
+
+    agent_thread = None
+
+    def run_agent(user_text: str):
+        nonlocal agent_thread
+        thinking_open = False
+        try:
+            with CRON_SCHEDULE.agent_lock:
+                def on_reasoning(token: str):
+                    nonlocal thinking_open
+                    if not thinking_open:
+                        ui_redraw.emit(
+                            typer.style("Thinking...", fg=typer.colors.BRIGHT_BLACK),
+                            allow_ansi=True,
+                        )
+                        thinking_open = True
+                    ui_redraw.emit_reasoning_token("brain", token)
+
+                def on_token(token: str):
+                    nonlocal thinking_open
+                    if thinking_open:
+                        ui_redraw.flush_reasoning()
+                        ui_redraw.emit(_divider())
+                        thinking_open = False
+                    ui_redraw.emit_token("brain", token)
+
+                brain_agent.run_stream(
+                    user_text,
+                    on_token=on_token,
+                    on_reasoning=on_reasoning,
+                )
+                ui_redraw.flush_tokens()
+                if thinking_open:
+                    ui_redraw.flush_reasoning()
+                ui_redraw.emit(_divider())
+
+                result = hooks_registry.get_hooks_registry().trigger_hooks("Stop")
+                if result is not None:
+                    logger.error(f"Stop钩子触发错误：{result}")
+                    typer.echo(typer.style(result, fg=typer.colors.RED, bold=True))
+                # 统计输出后空一行，再回到输入行
+                typer.echo()
+        except Exception as e:
+            typer.echo(
+                typer.style(
+                    f"Ops！Brain_Agent出现故障：{str(e)}",
+                    fg=typer.colors.RED,
+                    bold=True,
+                )
+            )
+            logger.error(f"Brain_Agent出现故障: {str(e)}")
+        finally:
+            agent_thread = None
 
     while True:
+        if agent_thread is not None and not agent_thread.is_alive():
+            agent_thread = None
         try:
-            if AGENT_MODE.is_plan():
-                mode_suffix = "|PLAN"
-            elif AGENT_MODE.is_auto():
-                mode_suffix = "|YOLO"
-            else:
-                mode_suffix = ""
-            typer.echo()
-            styled = typer.style(f"[{uname}{mode_suffix}]：", fg=typer.colors.GREEN, bold=True)
-            prompt = re.sub(r'(\x1b\[[0-9;]*m)', r'\001\1\002', styled)
-            question = read_user_message(prompt)
+            question = read_user_message(_input_prompt)
         except (EOFError, KeyboardInterrupt):
             typer.echo(typer.style("\nBye", fg=typer.colors.BLUE, bold=True))
             raise typer.Exit(code=0)
 
-        cmd = question.strip().lower()
+        text = question.strip()
+        if _resolve_pending(text):
+            continue
+        if agent_thread is not None and agent_thread.is_alive():
+            if text:
+                typer.echo(typer.style(
+                    "当前任务执行中，请等待完成",
+                    fg=typer.colors.YELLOW,
+                ))
+            continue
+
+        cmd = text.lower()
 
         if cmd in ("/quit", "/exit"):
             typer.echo(typer.style("Bye", fg=typer.colors.BLUE, bold=True))
@@ -389,37 +646,13 @@ def _run_chat(session_id: str):
             ))
             continue
 
-        if not question.strip():
+        if not text:
             continue
 
-        try:
-            typer.echo(
-                typer.style("[Sebastian]: ", fg=typer.colors.BLUE, bold=True), nl=False
-            )
-
-            with CRON_SCHEDULE.agent_lock:
-                #进入AgentLoop
-                brain_agent.run_stream(
-                    question,
-                    on_token=lambda token: ui_redraw.emit_token("brain", token),
-                )
-            ui_redraw.flush_tokens()
-
-            result = hooks_registry.get_hooks_registry().trigger_hooks("Stop")
-            if result is not None:
-                logger.error(f"Stop钩子触发错误：{result}")
-                typer.echo(typer.style(result, fg=typer.colors.RED, bold=True))
-
-            typer.echo()
-        except Exception as e:
-            typer.echo(
-                typer.style(
-                    f"Ops！Brain_Agent出现故障：{str(e)}",
-                    fg=typer.colors.RED,
-                    bold=True,
-                )
-            )
-            logger.error(f"Brain_Agent出现故障: {str(e)}")
+        # 提交后立即在输入行下方补一条分割线（此时线程可能还在等 agent_lock）
+        typer.echo(_divider())
+        agent_thread = threading.Thread(target=run_agent, args=(question,), daemon=True)
+        agent_thread.start()
 
 
 def _prompt_api_key_with_prefix(prompt: str, prefix_len: int = 3) -> str:
@@ -476,7 +709,7 @@ def setup():
     env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
 
     if not os.path.isfile(env_path):
-        with open(env_path, "w") as f:
+        with open(env_path, "w"):
             pass
 
     model = typer.prompt("请输入模型名称 MODEL")

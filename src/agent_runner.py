@@ -245,13 +245,8 @@ class AgentRunner:
                 )
 
             if self.name == BRAIN_OWNER:
-                try:
-                    ui_redraw.emit(
-                        typer.style(f"\n> [background done] {desc or cmd} ...", fg=typer.colors.GREEN),
-                        allow_ansi=True,
-                    )
-                except Exception:
-                    pass
+                # 后台任务完成只写日志，不打印到终端
+                logger.info(f"[background done] {desc or cmd}")
             with self.background_lock:
                 self.background_tasks.pop(bg_id, None)
                 #子 Agent 结束后没有人消费它的事件，直接丢弃；Brain 永不关闭
@@ -351,10 +346,14 @@ class AgentRunner:
                 if self.name == "Brain_Agent":
                     desc = str(tool_args.get("description") or "").strip()
                     label = desc or f"{name}({_brief_args(tool_args)})"
-                    typer.echo(typer.style(
-                        f"\n> [TOOL] {self.name} {label}",
-                        fg=typer.colors.CYAN,
-                    ))
+                    ui_redraw.emit(
+                        typer.style(
+                            f"\n> [TOOL] {self.name} {label}",
+                            fg=typer.colors.CYAN,
+                            dim=True,
+                        ),
+                        allow_ansi=True,
+                    )
 
                 #执行工具
                 if self.should_run_background(name, args):
@@ -533,7 +532,7 @@ class AgentRunner:
             self._process_tool_calls(tool_calls)
 
     #流式输出，给brain_agent用的
-    def run_stream(self, task: str | None, on_token=None, max_turns: int = 50) -> None:
+    def run_stream(self, task: str | None, on_token=None, max_turns: int = 50, on_reasoning=None) -> None:
         self.last_reply = ""
         self.hit_turn_limit = False
         #整个 AgentLoop 复用一次快照，避免运行中途切档
@@ -672,6 +671,8 @@ class AgentRunner:
                 reasoning = getattr(delta, "reasoning_content", None)
                 if reasoning:
                     collected_reasoning += reasoning
+                    if on_reasoning:
+                        on_reasoning(reasoning)
                 if delta.tool_calls:
                     has_tool_calls = True
                     for tc in delta.tool_calls:

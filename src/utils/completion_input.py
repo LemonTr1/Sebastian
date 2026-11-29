@@ -87,6 +87,26 @@ def _get_session() -> PromptSession:
             reserve_space_for_menu=6,
             key_bindings=build_key_bindings(),
         )
+
+        # 接管缩放处理：prompt_toolkit 默认会按旧坐标擦除并重画，
+        # 部分终端缩放后光标锚点会漂移，结果每缩放一次就多出一行旧的 "> "。
+        # 这里只把光标复位到行首并丢弃旧屏状态，不立即重画；
+        # 下一次按键/输出时再从当前行原地重绘。
+        app = _SESSION.app
+
+        def _on_resize_keep_line():
+            if app.is_done:
+                return
+            output = app.output
+            try:
+                output.write("\r")
+                if app.renderer._cursor_pos.y:
+                    output.cursor_up(app.renderer._cursor_pos.y)
+                output.flush()
+            finally:
+                app.renderer.reset()
+
+        app._on_resize = _on_resize_keep_line
     return _SESSION
 
 
@@ -99,17 +119,25 @@ def _is_tty() -> bool:
         return False
 
 
-def completing_input(prompt: str = "") -> str:
-    if not _PT_AVAILABLE or not _is_tty():
-        return ui_redraw.gated_input(prompt)
-
+def _clean_prompt(text: str) -> str:
     # readline 的非打印标记 \001/\002 在 prompt_toolkit 里不需要
-    clean = prompt.replace("\x01", "").replace("\x02", "")
+    return text.replace("\x01", "").replace("\x02", "")
+
+
+def completing_input(prompt="") -> str:
+    """读取一行输入。prompt 可为字符串或每次渲染重新求值的 callable。"""
+    if not _PT_AVAILABLE or not _is_tty():
+        return ui_redraw.gated_input(prompt() if callable(prompt) else prompt)
+
+    if callable(prompt):
+        message = lambda: ANSI(_clean_prompt(prompt()))
+    else:
+        message = ANSI(_clean_prompt(prompt))
     try:
         with ui_redraw.pt_prompt_active(), patch_stdout(raw=True):
-            return _get_session().prompt(ANSI(clean))
+            return _get_session().prompt(message)
     except (EOFError, KeyboardInterrupt):
         raise
     except Exception:
         # prompt_toolkit 初始化/渲染失败时退回原输入路径，保证 REPL 可用
-        return ui_redraw.gated_input(prompt)
+        return ui_redraw.gated_input(prompt() if callable(prompt) else prompt)

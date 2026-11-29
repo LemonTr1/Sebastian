@@ -168,7 +168,7 @@ Brain Agent 通过 `agent` 工具将子任务路由至专业化子 Agent；子 A
 
 ### 流式 Markdown 渲染
 
-Brain 与 cron 的流式 token 经过 `ui_redraw` 按行渲染：标题、粗体/斜体、行内代码、列表、引用、代码块围栏；未闭合的尾行在流结束时 flush。渲染与提示符重绘共用输出锁，后台日志不会打断正在显示的回答。
+Brain 与 cron 的流式 token 经过 `ui_redraw` 按行渲染：标题、粗体/斜体、行内代码、列表、引用、代码块围栏；未闭合的尾行在流结束时 flush。渲染与提示符重绘共用输出锁，后台日志不会打断正在显示的回答。开启思考时，思考链以 `Thinking...` 开头、暗灰流式输出，结束后打印分隔线再输出回复；输入行全程保持 `> `（Plan/YOLO 显示 `[PLAN]> ` / `[YOLO]> `），审批与提问直接在该输入行回答。
 
 ### 工具系统
 
@@ -294,7 +294,7 @@ HITL 使用终端确认（`src/utils/interaction.py`）：
 
 ### 后台任务
 
-`bash` 与 `agent` 工具支持 `run_in_background=true` 异步执行：任务在守护线程中运行，完成后把 `<task_notification>` 投递到统一唤醒收件箱（`src/utils/wake_queue.py`）；与 cron 共用同一条队列线程，Brain 空闲时自动唤醒处理。Brain 的系统提示词内置后台调度规则：可并行执行的任务不串行等待，可异步完成的任务不阻塞主流程。
+`bash` 与 `agent` 工具支持 `run_in_background=true` 异步执行：任务在守护线程中运行，完成后把 `<task_notification>` 投递到统一收件箱（`src/utils/wake_queue.py`），但不会唤醒 Brain，结果留到下一次用户输入时注入；只有 cron 到期事件会由队列线程在 Brain 空闲时唤醒并可见执行。Brain 的系统提示词内置后台调度规则：可并行执行的任务不串行等待，可异步完成的任务不阻塞主流程。
 
 ### 定时任务
 
@@ -318,7 +318,7 @@ Sebastian 提供 **Plan（/plan，只读规划）**、**Build（/approvals，审
 - `/approvals` 恢复 Build（审批执行）：全部工具可用，HITL 工具（`bash` / `write` / `edit` / `agent` / `schedule_cron` / `cancel_cron` / 全部 MCP 工具）执行前在终端等待人工审批
 - `/yolo` 进入 YOLO（Auto）：全部工具可用，且**所有工具调用跳过人工审批**（仅写日志，不在终端打印），请谨慎使用；`/approvals` 恢复审批
 - 模式运行期有效不持久化；由队列线程独立唤醒的定时任务在 Plan 下**临时切 Build** 执行，执行完恢复原模式；若 cron 事件先被当前用户 turn 消费，则按 Plan 工具白名单受限（YOLO 模式工具齐全且免审批，不切换）
-- 终端提示符显示当前模式（`[user|PLAN]：` / `[user|YOLO]：`）
+- 终端提示符显示当前模式：`> `（Build）/ `[PLAN]> `（Plan）/ `[YOLO]> `（Auto）
 
 ### 技能系统
 
@@ -392,13 +392,14 @@ sebastian
 ```
 Welcome lem0ntr1！I'm Sebastian. [输入 'quit' 退出]
 
-[lem0ntr1]：帮我写一个计算斐波那契数列的 Python 脚本并运行它
-[Sebastian]: 正在调度 CodeWriter 创建脚本...
-  [CodeWriter]: 已创建 fib.py
-[Sebastian]: 正在调度 TestRunner 运行脚本...
-  [TestRunner]: fib(10) = 55，测试通过✓
-
-[lem0ntr1]：quit
+> 帮我写一个计算斐波那契数列的 Python 脚本并运行它
+------------------------
+[TOOL] Brain_Agent 创建并运行斐波那契脚本
+------------------------
+已创建 fib.py，并运行得到 fib(10) = 55。
+------------------------
+[ctx: 11.1%] [tokens: 12345]
+> quit
 会话已保存，使用：sebastian -s 20260812-1530-a7f3 即可恢复会话
 Bye
 ```

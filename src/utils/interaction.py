@@ -18,6 +18,21 @@ from src.utils import ui_redraw
 # 与 cli.read_user_message 共用的终端 I/O 锁
 TERMINAL_IO_LOCK = threading.Lock()
 
+# 可插拔交互后端：由持久提示符/其他前端注册；None 时走终端实现
+_CONFIRM_HANDLER = None
+_QUESTION_HANDLER = None
+
+
+def set_confirm_handler(handler) -> None:
+    global _CONFIRM_HANDLER
+    _CONFIRM_HANDLER = handler
+
+
+def set_question_handler(handler) -> None:
+    global _QUESTION_HANDLER
+    _QUESTION_HANDLER = handler
+
+
 MAX_DISPLAY_CHARS = 2000
 
 
@@ -93,6 +108,9 @@ def terminal_confirm(
     agent_name: str | None = None,
 ) -> bool:
     """终端版审批。默认拒绝（空输入/EOF/超时/非交互终端）。"""
+    if _CONFIRM_HANDLER is not None:
+        return bool(_CONFIRM_HANDLER(tool_name, tool_args, timeout, agent_name))
+
     if not terminal_ok():
         return False
 
@@ -142,6 +160,9 @@ def _question_result(status: str, error: str | None = None) -> dict:
 def terminal_question(question: str, options: list | None = None, timeout: int | None = None) -> dict:
     """终端版提问：可输入选项编号或自由文本。"""
     options = list(options or [])
+
+    if _QUESTION_HANDLER is not None:
+        return _QUESTION_HANDLER(question, options, timeout)
 
     if not terminal_ok():
         return _question_result("unavailable", "当前环境不是交互终端")

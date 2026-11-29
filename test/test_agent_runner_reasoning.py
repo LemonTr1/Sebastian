@@ -69,11 +69,13 @@ check("non-stream keeps content", extracted.get("content") == "answer", str(extr
 runner_stream = AgentRunner.create_runner("Reasoning_Stream_Agent", "test instructions", get_tools_registry())
 runner_stream.client = FakeClient([[make_chunk(reasoning_content="think"), make_chunk(content="answer")]])
 tokens = []
-runner_stream.run_stream("hi", on_token=tokens.append)
+reasoning = []
+runner_stream.run_stream("hi", on_token=tokens.append, on_reasoning=reasoning.append)
 assistant = runner_stream.context[-1]
 check("stream keeps reasoning", assistant.get("reasoning_content") == "think", str(assistant))
 check("stream keeps content", assistant.get("content") == "answer", str(assistant))
 check("stream hides reasoning from tokens", tokens == ["answer"], str(tokens))
+check("stream emits reasoning callback", reasoning == ["think"], str(reasoning))
 
 # ---- 400：剥离思考参数与历史 reasoning_content 后重试 ----
 runner_retry = AgentRunner.create_runner("Reasoning_Retry_Agent", "test instructions", get_tools_registry())

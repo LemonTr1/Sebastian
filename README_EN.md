@@ -169,7 +169,7 @@ The Brain Agent routes subtasks to specialized sub-agents via the `agent` tool; 
 
 ### Streaming Markdown Rendering
 
-Brain and cron streaming tokens are rendered line-by-line by `ui_redraw`: headings, bold/italic, inline code, lists, quotes, and code fences; an incomplete trailing line is flushed at stream end. Rendering shares the output lock with prompt redraw, so background logs do not interrupt the answer being displayed.
+Brain and cron streaming tokens are rendered line-by-line by `ui_redraw`: headings, bold/italic, inline code, lists, quotes, and code fences; an incomplete trailing line is flushed at stream end. Rendering shares the output lock with prompt redraw, so background logs do not interrupt the answer being displayed. When thinking is enabled, the reasoning stream starts with `Thinking...` in dim gray, followed by a divider before the reply; the input line stays visible as `> ` (`[PLAN]> ` / `[YOLO]> ` in Plan/YOLO), and HITL approvals/questions are answered on that same line.
 
 ### Tool System
 
@@ -295,7 +295,7 @@ Context overflow additionally triggers **reactive compaction** (the retry reques
 
 ### Background Tasks
 
-The `bash` and `agent` tools support `run_in_background=true` for async execution: tasks run in daemon threads and post a `<task_notification>` to the shared wake inbox (`src/utils/wake_queue.py`) upon completion; cron and background events are consumed by the same queue thread, which wakes the Brain when it is idle. The Brain's system prompt encodes the scheduling rules: parallelizable tasks are not executed serially, and async tasks do not block the main flow.
+The `bash` and `agent` tools support `run_in_background=true` for async execution: tasks run in daemon threads and post a `<task_notification>` to the shared inbox (`src/utils/wake_queue.py`) upon completion, but this does not wake the Brain; results are injected on the next user turn. Only fired cron events are consumed by the queue thread, which wakes the Brain when it is idle and streams the run visibly. The Brain's system prompt encodes the scheduling rules: parallelizable tasks are not executed serially, and async tasks do not block the main flow.
 
 ### Scheduled Tasks
 
@@ -319,7 +319,7 @@ Sebastian provides three working modes — **Plan (`/plan`, read-only planning)*
 - `/approvals` restores Build (approval mode): all tools are available, and HITL tools (`bash` / `write` / `edit` / `agent` / `schedule_cron` / `cancel_cron` / all MCP tools) require manual approval in the terminal before execution
 - `/yolo` enters YOLO (Auto): all tools are available and **every tool call skips manual approval** (logged only, not printed to the terminal) — use with caution; `/approvals` restores approval
 - The mode is runtime-only (not persisted); cron tasks woken independently by the queue thread are **temporarily switched to Build** when triggered from Plan, and the previous mode is restored afterwards; if a cron event is consumed by the current user turn first, it stays restricted by the Plan tool whitelist (YOLO already has full tools with no approval, so no switch happens)
-- The terminal prompt shows the current mode (`[user|PLAN]:` / `[user|YOLO]:`)
+- The terminal prompt shows the current mode: `> ` (Build) / `[PLAN]> ` (Plan) / `[YOLO]> ` (Auto)
 
 ### Skill System
 
@@ -392,13 +392,14 @@ sebastian
 ```
 Welcome lem0ntr1！I'm Sebastian. [输入 'quit' 退出]
 
-[lem0ntr1]：帮我写一个计算斐波那契数列的 Python 脚本并运行它
-[Sebastian]: 正在调度 CodeWriter 创建脚本...
-  [CodeWriter]: 已创建 fib.py
-[Sebastian]: 正在调度 TestRunner 运行脚本...
-  [TestRunner]: fib(10) = 55，测试通过✓
-
-[lem0ntr1]：quit
+> Write a Python Fibonacci script and run it
+------------------------
+[TOOL] Brain_Agent create and run the Fibonacci script
+------------------------
+Created fib.py and ran it: fib(10) = 55.
+------------------------
+[ctx: 11.1%] [tokens: 12345]
+> quit
 会话已保存，使用：sebastian -s 20260812-1530-a7f3 即可恢复会话
 Bye
 ```

@@ -10,6 +10,7 @@ import typer
 from src.logs.app_log import get_log
 from src.tools.tools_registry import get_tools_registry
 from src.utils.load_prompt import get_prompt_loader
+from src.utils import ui_redraw
 from src.utils.wake_queue import BRAIN_OWNER, WAKE_QUEUE, WakeEvent
 
 logger = get_log()
@@ -150,13 +151,19 @@ class CronSchedule:
                 err = self.validate_cron(job.cron)
                 if err:
                     logger.error(f"skipping invalid job {job.id}: {err}")
-                    typer.echo(typer.style(f"\n> [cron] skipping invalid job {job.id}: {err}", fg=typer.colors.RED))
+                    ui_redraw.emit(
+                        typer.style(f"\n> [cron] skipping invalid job {job.id}: {err}", fg=typer.colors.RED),
+                        allow_ansi=True,
+                    )
                     continue
                 self.scheduled_jobs[job.id] = job
             valid = [j for j in jobs if j['id'] in self.scheduled_jobs]
             if valid:
                 logger.info(f"loaded {len(valid)} durable job(s)")
-                typer.echo(typer.style(f"\n> [cron] loaded {len(valid)} durable job(s)", fg=typer.colors.GREEN))
+                ui_redraw.emit(
+                    typer.style(f"\n> [cron] loaded {len(valid)} durable job(s)", fg=typer.colors.GREEN),
+                    allow_ansi=True,
+                )
         except JSONDecodeError as e:
             logger.error(f"加载持久化定时任务时json解析出现错误：{str(e)}")
         except Exception as e:
@@ -180,7 +187,10 @@ class CronSchedule:
         if durable:
             self.save_durable_jobs()
         label = description or prompt
-        typer.echo(typer.style(f"\n> [cron register] {job.id} '{cron}' -> {label}", fg=typer.colors.GREEN))
+        ui_redraw.emit(
+            typer.style(f"\n> [cron register] {job.id} '{cron}' -> {label}", fg=typer.colors.GREEN),
+            allow_ansi=True,
+        )
         logger.info(f"{job.id} '{cron}' -> {prompt}")
         return job
 
@@ -193,7 +203,10 @@ class CronSchedule:
         #如果被取消的定时任务durable（即已经在.json文件中保存，则重写.json文件）
         if job.durable:
             self.save_durable_jobs()
-        typer.echo(typer.style(f"\n> [cron cancel] {job_id}", fg=typer.colors.YELLOW))
+        ui_redraw.emit(
+            typer.style(f"\n> [cron cancel] {job_id}", fg=typer.colors.YELLOW),
+            allow_ansi=True,
+        )
         logger.info(f"{job_id} cancelled")
         return f"Cancelled {job_id}"
 
@@ -208,21 +221,20 @@ class CronSchedule:
                     try:
                         if self.cron_matches(job.cron, now):
                             if self._last_fired.get(job.id) != minute_marker:
+                                label = job.description or job.prompt
                                 WAKE_QUEUE.enqueue(WakeEvent(
                                     owner=BRAIN_OWNER,
                                     kind="cron",
                                     content=f"Finish scheduled job {job.id}: {job.prompt}",
+                                    label=f"{job.id} -> {label}",
                                 ))
                                 self._last_fired[job.id] = minute_marker
-                                label = job.description or job.prompt
-                                typer.echo(typer.style(f"\n> [cron fire] {job.id} -> {label}", fg=typer.colors.WHITE))
-                                logger.info(f"Cron fire: {job.id} -> {job.prompt}")
+                                logger.info(f"Cron fire: {job.id} -> {label}")
                             if not job.recurring:
                                 self.scheduled_jobs.pop(job.id, None)
                                 if job.durable:
                                     self.save_durable_jobs()
                     except Exception as e:
-                        typer.echo(typer.style(f"\n> [cron error] {job.id}: {str(e)}", fg=typer.colors.RED))
                         logger.error(f"Cron error: {job.id}: {str(e)}")
 
 
@@ -330,5 +342,8 @@ def start_cron_scheduler():
     CRON_SCHEDULE._started = True
     CRON_SCHEDULE.load_durable_jobs()
     threading.Thread(target=CRON_SCHEDULE.cron_scheduler_loop, daemon=True).start()
-    typer.echo(typer.style("\n> [cron] scheduler thread started", fg=typer.colors.GREEN))
+    ui_redraw.emit(
+        typer.style("\n> [cron] scheduler thread started", fg=typer.colors.GREEN),
+        allow_ansi=True,
+    )
     logger.info("Scheduler thread started")

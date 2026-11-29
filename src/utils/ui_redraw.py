@@ -30,9 +30,26 @@ _write_lock = threading.RLock()
 _active_prompt: dict | None = None
 _pt_active = False
 _installed = False
+_quiet = threading.local()
 _token_streams: dict[tuple[str, int], "MarkdownStream"] = {}
+_reasoning_streams: dict[tuple[str, int], "ReasoningStream"] = {}
 
 _ERASE_LINE = "\r\x1b[2K"
+
+
+def _quiet_active() -> bool:
+    return bool(getattr(_quiet, "value", False))
+
+
+@contextmanager
+def quiet_output():
+    """当前线程的输出直接丢弃：后台任务完成时不打扰终端，只写日志。"""
+    prev = getattr(_quiet, "value", False)
+    _quiet.value = True
+    try:
+        yield
+    finally:
+        _quiet.value = prev
 
 
 class InputTimeout(TimeoutError):
@@ -179,11 +196,38 @@ class MarkdownStream:
             emit(_format_line(line), agent=self.agent, nl=True, allow_ansi=True)
 
 
+class ReasoningStream:
+    """按行缓冲的思考链渲染器：暗灰、不做 Markdown。"""
+
+    def __init__(self, agent: str):
+        self.agent = agent
+        self.buffer = ""
+
+    def feed(self, token: str) -> None:
+        self.buffer += str(token)
+        while "\n" in self.buffer:
+            line, self.buffer = self.buffer.split("\n", 1)
+            self.emit_line(line)
+
+    def flush(self) -> None:
+        if self.buffer:
+            self.emit_line(self.buffer)
+            self.buffer = ""
+
+    def emit_line(self, line: str) -> None:
+        text = typer.style(_safe(line), fg=typer.colors.BRIGHT_BLACK)
+        emit(text, agent=self.agent, nl=True, allow_ansi=True)
+
+
 def _flush_token_buffers() -> None:
     with _state_lock:
         streams = list(_token_streams.values())
         _token_streams.clear()
+        reasoning_streams = list(_reasoning_streams.values())
+        _reasoning_streams.clear()
     for stream in streams:
+        stream.flush()
+    for stream in reasoning_streams:
         stream.flush()
 
 
@@ -262,6 +306,8 @@ def emit(text: object = "", agent: str | None = None, nl: bool = True, allow_ans
     allow_ansi=False 时先剥离 ANSI/控制字符，避免模型/工具输出注入终端。
     MarkdownStream 自己生成样式时传 allow_ansi=True。
     """
+    if _quiet_active():
+        return
     text = "" if text is None else str(text)
     if not allow_ansi:
         text = _safe(text)
@@ -294,8 +340,30 @@ def emit_token(agent: str, token: str) -> None:
     stream.feed(token)
 
 
+def emit_reasoning_token(agent: str, token: str) -> None:
+    """流式输出思考链：按行提交，暗灰显示。"""
+    if not token:
+        return
+    key = (agent, threading.get_ident())
+    with _state_lock:
+        stream = _reasoning_streams.get(key)
+        if stream is None:
+            stream = ReasoningStream(agent)
+            _reasoning_streams[key] = stream
+    stream.feed(token)
+
+
+def flush_reasoning() -> None:
+    """把未完成的思考行补一个换行输出。"""
+    with _state_lock:
+        streams = list(_reasoning_streams.values())
+        _reasoning_streams.clear()
+    for stream in streams:
+        stream.flush()
+
+
 def flush_tokens() -> None:
-    """把未完成的流式行补一个换行输出。"""
+    """把未完成的流式行（回复与思考）补一个换行输出。"""
     _flush_token_buffers()
 
 
@@ -372,6 +440,8 @@ def gated_input(prompt: str = "", timeout: float | None = None, header: str = ""
 
 def _echo_proxy(*args, **kwargs):
     """替换 typer.echo：有活跃提示符时改走重绘。"""
+    if _quiet_active():
+        return
     with _state_lock:
         state = _active_prompt
         pt_active = _pt_active
