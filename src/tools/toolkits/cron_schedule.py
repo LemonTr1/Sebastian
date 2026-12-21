@@ -10,7 +10,7 @@ import typer
 from src.logs.app_log import get_log
 from src.tools.tools_registry import get_tools_registry
 from src.utils.load_prompt import get_prompt_loader
-from src.utils import ui_redraw
+from src.utils import console
 from src.utils.wake_queue import BRAIN_OWNER, WAKE_QUEUE, WakeEvent
 
 logger = get_log()
@@ -151,7 +151,7 @@ class CronSchedule:
                 err = self.validate_cron(job.cron)
                 if err:
                     logger.error(f"skipping invalid job {job.id}: {err}")
-                    ui_redraw.emit(
+                    console.emit(
                         typer.style(f"\n> [cron] skipping invalid job {job.id}: {err}", fg=typer.colors.RED),
                         allow_ansi=True,
                     )
@@ -160,7 +160,7 @@ class CronSchedule:
             valid = [j for j in jobs if j['id'] in self.scheduled_jobs]
             if valid:
                 logger.info(f"loaded {len(valid)} durable job(s)")
-                ui_redraw.emit(
+                console.emit(
                     typer.style(f"\n> [cron] loaded {len(valid)} durable job(s)", fg=typer.colors.GREEN),
                     allow_ansi=True,
                 )
@@ -187,7 +187,7 @@ class CronSchedule:
         if durable:
             self.save_durable_jobs()
         label = description or prompt
-        ui_redraw.emit(
+        console.emit(
             typer.style(f"\n> [cron register] {job.id} '{cron}' -> {label}", fg=typer.colors.GREEN),
             allow_ansi=True,
         )
@@ -203,7 +203,7 @@ class CronSchedule:
         #如果被取消的定时任务durable（即已经在.json文件中保存，则重写.json文件）
         if job.durable:
             self.save_durable_jobs()
-        ui_redraw.emit(
+        console.emit(
             typer.style(f"\n> [cron cancel] {job_id}", fg=typer.colors.YELLOW),
             allow_ansi=True,
         )
@@ -342,7 +342,7 @@ def start_cron_scheduler():
     CRON_SCHEDULE._started = True
     CRON_SCHEDULE.load_durable_jobs()
     threading.Thread(target=CRON_SCHEDULE.cron_scheduler_loop, daemon=True).start()
-    ui_redraw.emit(
+    console.emit(
         typer.style("\n> [cron] scheduler thread started", fg=typer.colors.GREEN),
         allow_ansi=True,
     )

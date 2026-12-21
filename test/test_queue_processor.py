@@ -43,7 +43,7 @@ def run_once(kinds, events):
     hooks = get_hooks_registry()
     buf = io.StringIO()
     with patch.object(hooks, "trigger_hooks", side_effect=lambda event, *a: events.append(event)), \
-         patch("cli.ui_redraw.emit_token"), \
+         patch("cli.console.emit_token"), \
          redirect_stdout(buf):
         ok = _process_queues_once(brain)
     return ok, brain, buf.getvalue()
@@ -77,7 +77,7 @@ events = []
 buf = io.StringIO()
 with patch.object(WAKE_QUEUE, "pending_kinds", side_effect=[{"cron"}, set()]), \
      patch.object(get_hooks_registry(), "trigger_hooks", side_effect=lambda event, *a: events.append(event)), \
-     patch("cli.ui_redraw.emit_token"), \
+     patch("cli.console.emit_token"), \
      redirect_stdout(buf):
     ok3 = _process_queues_once(brain3)
 out3 = buf.getvalue()
@@ -93,7 +93,7 @@ brain4 = FakeBrain()
 buf = io.StringIO()
 CRON_SCHEDULE.agent_lock.acquire()
 try:
-    with patch("cli.ui_redraw.emit_token"), redirect_stdout(buf):
+    with patch("cli.console.emit_token"), redirect_stdout(buf):
         ok4 = _process_queues_once(brain4)
 finally:
     CRON_SCHEDULE.agent_lock.release()
@@ -106,7 +106,7 @@ check("locked no output", out4.strip() == "", repr(out4[:120]))
 WAKE_QUEUE.clear()
 brain5 = FakeBrain()
 buf = io.StringIO()
-with patch("cli.ui_redraw.emit_token"), redirect_stdout(buf):
+with patch("cli.console.emit_token"), redirect_stdout(buf):
     ok5 = _process_queues_once(brain5)
 check("empty inbox returns false", ok5 is False)
 check("empty inbox no model call", brain5.calls == [])

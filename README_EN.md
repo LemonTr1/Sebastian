@@ -118,7 +118,7 @@ Bypassing any single layer never compromises the whole defense — the value of 
 
 **Principle**: Automation does not mean removing humans from the loop. The final decision on irreversible operations always remains with the user.
 
-**Implementation**: Before dangerous operations (bash / write / edit / agent dispatch / schedule_cron) are executed, the terminal shows the tool name, source agent, and arguments, then waits for `y/N`; background logs use prompt redraw and do not break the confirmation line. Meanwhile, the memory system enables Sebastian to record user preferences and constraints across sessions — all memory content originates from the user's explicit statements in conversation.
+**Implementation**: Before dangerous operations (bash / write / edit / agent dispatch / schedule_cron) are executed, the terminal shows the tool name, source agent, and arguments, then waits for `y/N`; approvals and questions are plain blocking `input()` prompts with no prompt redraw. Meanwhile, the memory system enables Sebastian to record user preferences and constraints across sessions — all memory content originates from the user's explicit statements in conversation.
 
 ---
 
@@ -169,7 +169,7 @@ The Brain Agent routes subtasks to specialized sub-agents via the `agent` tool; 
 
 ### Streaming Markdown Rendering
 
-Brain and cron streaming tokens are rendered line-by-line by `ui_redraw`: headings, bold/italic, inline code, lists, quotes, and code fences; an incomplete trailing line is flushed at stream end. Rendering shares the output lock with prompt redraw, so background logs do not interrupt the answer being displayed. When thinking is enabled, the reasoning stream starts with `Thinking...` in dim gray, followed by a divider before the reply; the input line stays visible as `> ` (`[PLAN]> ` / `[YOLO]> ` in Plan/YOLO), and HITL approvals/questions are answered on that same line.
+Brain and cron streaming tokens are rendered line-by-line by `console`: headings, bold/italic, inline code, lists, quotes, and code fences; an incomplete trailing line is flushed at stream end. A single write lock serializes output, so two replies never mix on the same line. When thinking is enabled, the reasoning stream starts with `Thinking...` in dim gray, followed by a divider before the reply; input is a plain `input()` with `> ` (`[PLAN]> ` / `[YOLO]> ` in Plan/YOLO), and HITL approvals/questions read a line from the same terminal.
 
 ### Tool System
 
@@ -244,7 +244,7 @@ HITL uses terminal confirmation (`src/utils/interaction.py`):
 - Tool arguments are ANSI-sanitized before printing to prevent terminal injection.
 - Input is serialized by `TERMINAL_IO_LOCK`: only one prompt can read stdin at a time.
 - **Sub-agent tools are not approved individually**: the main agent's `agent` dispatch still requires approval; approving it authorizes that sub-agent to use its toolset. Check `agent_name` and `task` carefully.
-- Background tasks, sub-agents, and cron output go through `ui_redraw`: the whole approval/question block and the input line are redrawn as one unit; logs only appear above the block.
+- Background tasks, sub-agents, and cron output are written directly to the terminal (`console`) with no prompt redraw; cron wakes print a green `[cron trigger]` line.
 - No Tkinter / `DISPLAY` / `python3-tk` dependency; works over SSH, WSL, and headless environments.
 
 ### Agent Questions
@@ -303,7 +303,7 @@ The `bash` and `agent` tools support `run_in_background=true` for async executio
 
 ### Slash Command Completion
 
-Typing `/` opens a live command menu filtered as you type (prompt_toolkit, grid layout). If exactly one command matches, Enter completes and executes it (e.g. `/pl` → `/plan`); with multiple matches the menu stays open for more input. `/model` also completes from `/mo`. Enter submits; Ctrl-J / Alt+Enter inserts a newline. Background logs are ANSI-sanitized before being drawn above the prompt. Falls back to the original `input()` path on non-TTY or dumb terminals, or when prompt_toolkit is unavailable.
+Type `/` and press Tab: readline completes slash commands by prefix (e.g. `/pl` → `/plan`, `/mo` → `/model`). There is no live dropdown menu, and Enter no longer auto-executes a unique prefix. Input is plain `input()`; background logs are ANSI-sanitized before being written.
 
 ### Session Management
 
@@ -499,10 +499,10 @@ Sebastian/
 │   │   ├── compaction_pipeline.py  # 3-layer context compaction pipeline
 │   │   ├── thinking.py             # Provider detection + thinking-effort mapping
 │   │   ├── thinking_state.py       # Session-level thinking effort (/model)
-│   │   ├── interaction.py          # Terminal approval/question (input + prompt redraw)
-│   │   ├── completion_input.py     # REPL input: prompt_toolkit slash completion/fallback
-│   │   ├── slash_commands.py       # Slash command list and Enter completion rule
-│   │   ├── ui_redraw.py            # Async output redraw: erase/print/restore prompt
+│   │   ├── interaction.py          # Terminal approval/question (blocking input)
+│   │   ├── completion_input.py     # REPL input: readline slash completion
+│   │   ├── slash_commands.py       # Slash command list and prefix matching
+│   │   ├── console.py              # Terminal output: emit/streaming Markdown rendering
 │   │   ├── wake_queue.py           # Unified wake inbox: cron/background events → Brain
 │   │   ├── exceptions.py           # Custom exceptions
 │   │   ├── path_policy.py          # Path validation driven by settings.json
@@ -538,17 +538,17 @@ User data directory (`~/.sebastian/`):
 |----------|------------|
 | **Language** | Python >= 3.10 |
 | **CLI Framework** | Typer |
-| **REPL Completion** | prompt_toolkit (live slash filtering, unique-prefix Enter execution; readline fallback) |
+| **REPL Completion** | readline (Tab prefix completion for slash commands) |
 | **LLM SDK** | OpenAI (compatible with DeepSeek / OpenAI / Ollama / vLLM) |
 | **Sandbox Isolation** | bubblewrap (Linux namespaces) / sandbox-exec (macOS Seatbelt) |
-| **Terminal Approval** | `input()` + prompt redraw (`ui_redraw`, no GUI dependency) |
+| **Terminal Approval** | blocking `input()` (no prompt redraw, no GUI dependency) |
 | **Web Search** | DuckDuckGo (ddgs) |
 | **Web Extraction** | ddgs + requests + beautifulsoup4 + lxml (degradation) |
 | **MCP Client** | fastmcp (stdlib + MCP SDK, stdio transport) |
 | **Config Management** | python-dotenv |
 | **Build System** | setuptools |
 
-Dependency discipline: core dependencies stay lean — only the pip packages the code actually uses are kept: CLI/LLM/config (typer, prompt_toolkit, openai, python-dotenv), web search & extraction with degradation (ddgs, baidusearch, requests, beautifulsoup4, lxml), and the MCP client (fastmcp), 10 in total, installed on demand.
+Dependency discipline: core dependencies stay lean — only the pip packages the code actually uses are kept: CLI/LLM/config (typer, openai, python-dotenv), web search & extraction with degradation (ddgs, baidusearch, requests, beautifulsoup4, lxml), and the MCP client (fastmcp), 9 in total, installed on demand.
 
 ---
 

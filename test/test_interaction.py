@@ -1,4 +1,4 @@
-"""interaction 模块测试：终端审批/提问、ANSI 清洗"""
+"""interaction 模块测试：终端审批/提问、ANSI 清洗（直接 input()，无重绘）。"""
 import io
 import os
 import unittest
@@ -34,7 +34,6 @@ class FakeStdout(io.StringIO):
         return self._tty
 
 
-
 class TestSanitize(unittest.TestCase):
     def test_strips_ansi_and_control(self):
         self.assertEqual(sanitize("\x1b[31mred\x1b[0m\x07text"), "redtext")
@@ -67,13 +66,6 @@ class TestTerminalConfirm(unittest.TestCase):
 
     def test_eof_denies(self):
         self.assertFalse(self._run([]))
-
-    def test_timeout_denies(self):
-        stdin = FakeStdin(["y\n"])
-        stdout = FakeStdout()
-        with patch("sys.stdin", stdin), patch("sys.stdout", stdout), \
-                patch("src.utils.ui_redraw.select.select", return_value=([], [], [])):
-            self.assertFalse(terminal_confirm("bash", {}, timeout=1))
 
 
 class TestTerminalQuestion(unittest.TestCase):
@@ -113,36 +105,9 @@ class TestTerminalQuestion(unittest.TestCase):
         res = self._run([])
         self.assertEqual(res["status"], "cancelled")
 
-    def test_timeout(self):
-        stdin = FakeStdin(["x\n"])
-        stdout = FakeStdout()
-        with patch("sys.stdin", stdin), patch("sys.stdout", stdout), \
-                patch("src.utils.ui_redraw.select.select", return_value=([], [], [])):
-            res = terminal_question("?", None, timeout=1)
-        self.assertEqual(res["status"], "timeout")
-
-
-class TestAtomicBlocks(unittest.TestCase):
-    def test_confirm_passes_full_block_as_header(self):
-        with patch("src.utils.interaction.terminal_ok", return_value=True), \
-                patch("src.utils.ui_redraw.gated_input", return_value="y") as gate:
-            self.assertTrue(terminal_confirm("bash", {"command": "ls"}, agent_name="CodeWriter"))
-        block = gate.call_args.kwargs["header"]
-        self.assertIn("[审批] CodeWriter", block)
-        self.assertIn("command: ls", block)
-
-    def test_question_passes_full_block_as_header(self):
-        with patch("src.utils.interaction.terminal_ok", return_value=True), \
-                patch("src.utils.ui_redraw.gated_input", return_value="1") as gate:
-            res = terminal_question("选一个", ["A", "B"], None)
-        self.assertEqual(res["selected_option"], "A")
-        block = gate.call_args.kwargs["header"]
-        self.assertIn("选一个", block)
-        self.assertIn("1) A", block)
-
 
 class TestTerminalColor(unittest.TestCase):
-    """无图形环境下的终端降级提示应着黄色，且仅在交互终端生效"""
+    """终端降级提示应着黄色，且仅在交互终端生效"""
 
     def _confirm_output(self, lines, tty=True, env=None):
         stdout = FakeStdout(tty=tty)

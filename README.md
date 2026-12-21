@@ -117,7 +117,7 @@ LLM 输出 → [路径策略] 按 settings.json 的 deny_read / read_only 校验
 
 **原则**：自动化不等同于无人化。不可逆操作的最终决定权应始终保留给用户。
 
-**实现**：危险操作（bash / write / edit / agent 调度 / schedule_cron）执行前，系统在终端展示工具名、来源 Agent 和参数，等待 `y/N` 确认；后台日志通过提示符重绘，不打断确认行。同时，记忆系统使 Sebastian 能够在跨会话间记录用户偏好与约束——记忆内容均来源于用户在对话中的明确表述。
+**实现**：危险操作（bash / write / edit / agent 调度 / schedule_cron）执行前，系统在终端展示工具名、来源 Agent 和参数，等待 `y/N` 确认；审批与提问都是阻塞的普通 `input()`，不做提示符重绘。同时，记忆系统使 Sebastian 能够在跨会话间记录用户偏好与约束——记忆内容均来源于用户在对话中的明确表述。
 
 ---
 
@@ -168,7 +168,7 @@ Brain Agent 通过 `agent` 工具将子任务路由至专业化子 Agent；子 A
 
 ### 流式 Markdown 渲染
 
-Brain 与 cron 的流式 token 经过 `ui_redraw` 按行渲染：标题、粗体/斜体、行内代码、列表、引用、代码块围栏；未闭合的尾行在流结束时 flush。渲染与提示符重绘共用输出锁，后台日志不会打断正在显示的回答。开启思考时，思考链以 `Thinking...` 开头、暗灰流式输出，结束后打印分隔线再输出回复；输入行全程保持 `> `（Plan/YOLO 显示 `[PLAN]> ` / `[YOLO]> `），审批与提问直接在该输入行回答。
+Brain 与 cron 的流式 token 经过 `console` 按行渲染：标题、粗体/斜体、行内代码、列表、引用、代码块围栏；未闭合的尾行在流结束时 flush。输出由同一把写锁串行化，不会把两段回复混在同一行。开启思考时，思考链以 `Thinking...` 开头、暗灰流式输出，结束后打印分隔线再输出回复；输入行是普通 `input()`，提示符为 `> `（Plan/YOLO 显示 `[PLAN]> ` / `[YOLO]> `），审批与提问直接在终端读取一行。
 
 ### 工具系统
 
@@ -241,9 +241,9 @@ HITL 使用终端确认（`src/utils/interaction.py`）：
 - 危险工具（bash / write / edit / agent 调度 / schedule_cron）执行前，在终端展示工具名、来源 Agent 和参数。
 - 默认 `[y/N]`；空输入、EOF、非交互终端一律拒绝；调用方传入 timeout 时超时拒绝。
 - 所有工具参数打印前会清洗 ANSI 转义，防止终端注入。
-- 输入串行化由 `TERMINAL_IO_LOCK` 保证：同一时刻只有一个提示符等待输入。
+- 输入串行化由 `TERMINAL_IO_LOCK` 保证：同一时刻只有一个终端提示在等待输入。
 - **子 Agent 内部工具不再逐个审批**：主 Agent 的 `agent` 调度仍需审批，批准即授权该子 Agent 在其工具集内执行；审批时请看清 `agent_name` 和 `task`。
-- 后台任务、子 Agent、cron 的输出通过 `ui_redraw` 重绘：审批/提问整块与输入行作为一个整体，日志只插在整块上方。
+- 后台任务、子 Agent、cron 的输出直接写入终端（`console`），不做提示符重绘；cron 唤醒会打印绿色 `[cron trigger]` 提示。
 - 不依赖 Tkinter / `DISPLAY` / `python3-tk`，SSH、WSL、无桌面环境可用。
 
 ### Agent 提问
@@ -302,7 +302,7 @@ HITL 使用终端确认（`src/utils/interaction.py`）：
 
 ### 斜杠命令补全
 
-输入 `/` 会实时弹出命令菜单并随输入过滤（prompt_toolkit，网格排列）；按 Enter 时若只有一个匹配，直接补全并执行（如 `/pl` → `/plan`），多个匹配则保留菜单等待继续输入。`/model` 同样支持 `/mo` 前缀补全。Enter 提交，Ctrl-J / Alt+Enter 插入换行；REPL 期间后台日志仍先做 ANSI 清洗再绘制。非 TTY / dumb 终端 / 未安装 prompt_toolkit 时自动回退到原 `input()` 路径。
+输入 `/` 后按 Tab，readline 会按前缀补全斜杠命令（如 `/pl` → `/plan`，`/mo` → `/model`）；不提供实时下拉菜单，也不再把唯一前缀的回车直接当成执行。输入行就是普通 `input()`；后台日志先做 ANSI 清洗再输出。
 
 ### 会话管理
 
@@ -500,10 +500,10 @@ Sebastian/
 │   │   ├── model_windows.py        # 模型名→上下文窗口解析（.env 动态映射）
 │   │   ├── thinking.py             # 厂商识别与思考强度参数映射
 │   │   ├── thinking_state.py       # 会话级思考强度状态（/model）
-│   │   ├── interaction.py          # 终端审批/提问（input + 提示符重绘）
-│   │   ├── completion_input.py     # REPL 输入：prompt_toolkit 斜杠补全/回退
-│   │   ├── slash_commands.py       # 斜杠命令清单与 Enter 补全判定
-│   │   ├── ui_redraw.py            # 后台输出重绘：擦行/打印/恢复提示符
+│   │   ├── interaction.py          # 终端审批/提问（阻塞 input）
+│   │   ├── completion_input.py     # REPL 输入：readline 斜杠补全
+│   │   ├── slash_commands.py       # 斜杠命令清单与前缀匹配
+│   │   ├── console.py              # 终端输出：emit/流式 Markdown 渲染
 │   │   ├── wake_queue.py           # 统一唤醒收件箱：cron/后台事件 → Brain
 │   │   ├── exceptions.py           # 自定义异常
 │   │   ├── path_policy.py          # 按 settings.json 校验路径
@@ -539,17 +539,17 @@ Sebastian/
 |------|------|
 | **语言** | Python >= 3.10 |
 | **CLI 框架** | Typer |
-| **REPL 补全** | prompt_toolkit（斜杠命令实时过滤、唯一前缀回车执行；非 TTY 回退 readline） |
+| **REPL 补全** | readline（Tab 前缀补全斜杠命令） |
 | **LLM SDK** | OpenAI（兼容 DeepSeek / OpenAI / Ollama / vLLM） |
 | **沙箱隔离** | bubblewrap（Linux 命名空间）/ sandbox-exec（macOS Seatbelt） |
-| **终端审批** | `input()` + 提示符重绘（`ui_redraw`，无图形依赖） |
+| **终端审批** | 阻塞 `input()`（无提示符重绘，无图形依赖） |
 | **网页搜索** | DuckDuckGo（ddgs）+ 百度搜索（baidusearch，降级） |
 | **网页正文提取** | ddgs + requests + beautifulsoup4 + lxml（降级） |
 | **MCP 客户端** | fastmcp（stdlib + MCP SDK，stdio 传输） |
 | **配置管理** | python-dotenv |
 | **构建系统** | setuptools |
 
-依赖控制原则：核心依赖保持精简，仅保留代码实际使用的 pip 包——CLI/LLM/配置类（typer、prompt_toolkit、openai、python-dotenv）、网页搜索与正文提取降级类（ddgs、baidusearch、requests、beautifulsoup4、lxml）、以及 MCP 客户端（fastmcp）合计 10 个，按需内置。
+依赖控制原则：核心依赖保持精简，仅保留代码实际使用的 pip 包——CLI/LLM/配置类（typer、openai、python-dotenv）、网页搜索与正文提取降级类（ddgs、baidusearch、requests、beautifulsoup4、lxml）、以及 MCP 客户端（fastmcp）合计 9 个，按需内置。
 
 ---
 

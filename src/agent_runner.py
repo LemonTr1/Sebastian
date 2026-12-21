@@ -17,7 +17,7 @@ from src.utils.compaction_pipeline import (
     PERSISTED_REGISTRY,
     build_persisted_placeholder,
 )
-from src.utils import ui_redraw
+from src.utils import console
 from src.utils.memory_system import MEMORY_SYSTEM
 from src.utils.agent_mode import AGENT_MODE
 from src.utils.exceptions import CompactException, SubAgentRuntimeException
@@ -267,7 +267,7 @@ class AgentRunner:
 
         if self.name == BRAIN_OWNER:
             try:
-                ui_redraw.emit(
+                console.emit(
                     typer.style(f"\n> [background] 后台任务启动：{desc or cmd[:40]} ... ", fg=typer.colors.GREEN),
                     allow_ansi=True,
                 )
@@ -346,7 +346,7 @@ class AgentRunner:
                 if self.name == "Brain_Agent":
                     desc = str(tool_args.get("description") or "").strip()
                     label = desc or f"{name}({_brief_args(tool_args)})"
-                    ui_redraw.emit(
+                    console.emit(
                         typer.style(
                             f"\n> [TOOL] {self.name} {label}",
                             fg=typer.colors.CYAN,
@@ -722,7 +722,7 @@ class AgentRunner:
                     else:
                         typer.echo(remaining)
             # 流式正文可能不以换行结尾；先 flush，保证它出现在工具日志/下一轮之前
-            ui_redraw.flush_tokens()
+            console.flush_tokens()
 
             if not tool_calls_list:
                 self.last_reply = collected_content or ""

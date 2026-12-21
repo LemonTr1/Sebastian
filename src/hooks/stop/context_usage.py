@@ -1,7 +1,7 @@
 from src.hooks.hooks_registry import get_hooks_registry
 import typer
 from src.config import CONTEXT_WINDOW
-from src.utils import ui_redraw
+from src.utils import console
 from src.utils.compaction_pipeline import estimate_messages
 
 
@@ -24,7 +24,7 @@ def show_context_usage():
         color = typer.colors.BRIGHT_BLACK
 
     # 与 summarize_tokens 的 [tokens: ...]/[time: ...] 拼在同一行；emit 保留 ANSI 颜色
-    ui_redraw.emit(
+    console.emit(
         typer.style(f"[ctx: {ratio:.1%}]    ", fg=color),
         nl=False,
         allow_ansi=True,
