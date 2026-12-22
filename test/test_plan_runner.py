@@ -18,14 +18,12 @@ from src.utils.agent_mode import AGENT_MODE, AgentMode
 from src.tools.tools_registry import get_tools_registry
 from src.agent_runner import AgentRunner
 from src.hooks.hooks_registry import get_hooks_registry
-from src.tools.toolkits.cron_schedule import CRON_SCHEDULE
 
-CRON_SCHEDULE.agent_lock.acquire()
-
-ALLOWED = {"read", "glob", "grep", "ls", "todo", "web_search", "web_fetch", "load_skill", "list_crons", "question"}
-FORBIDDEN = {"bash", "write", "edit", "agent", "schedule_cron", "cancel_cron"}
-# 全部内置工具 = Plan 白名单 + Plan 禁用工具
-FULL = ALLOWED | FORBIDDEN
+ALLOWED = {"read", "glob", "grep", "ls", "todo", "web_search", "web_fetch", "load_skill", "question"}
+FORBIDDEN = {"bash", "write", "edit", "agent"}
+CRON_TOOLS = {"schedule_job", "cancel_job", "list_jobs"}
+# 全部内置工具 = Plan 白名单 + Plan 禁用工具 + 定时任务工具
+FULL = ALLOWED | FORBIDDEN | CRON_TOOLS
 
 AGENT_MODE.set(AgentMode.BUILD)
 runner = AgentRunner.create_runner("Brain_Agent", "base instructions", get_tools_registry())
@@ -38,7 +36,7 @@ check("build active == full", set(runner._active_tool_map().keys()) == set(runne
 # ---- 进入 Plan 模式 ----
 AGENT_MODE.set(AgentMode.PLAN)
 active = runner._active_tool_map()
-check("plan active only 10", set(active.keys()) == ALLOWED, str(set(active.keys())))
+check("plan active only 9", set(active.keys()) == ALLOWED, str(set(active.keys())))
 
 # system 提示词注入
 runner.context = []
@@ -79,8 +77,6 @@ check("build active restored", set(runner._active_tool_map().keys()) == set(runn
 runner.context = []
 runner._ensure_system_prompt()
 check("plan section removed", "当前模式：Plan" not in runner.context[0]["content"])
-
-CRON_SCHEDULE.agent_lock.release()
 
 print(f"\n===== {len(PASS)} passed, {len(FAIL)} failed =====")
 if FAIL:

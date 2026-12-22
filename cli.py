@@ -13,12 +13,6 @@ from dotenv import load_dotenv, set_key
 load_dotenv(override=True)
 
 from src.utils.user_info import get_username
-try:
-    import readline
-    readline.parse_and_bind("set enable-bracketed-paste on")
-    readline.parse_and_bind("set horizontal-scroll-mode off")
-except ImportError:
-    readline = None
 import typer
 from src.logs.app_log import get_log
 from src.utils.session_id_container import get_session_id_container
@@ -31,7 +25,10 @@ from src.utils.agent_mode import AGENT_MODE
 from src.utils import console
 from src.utils.completion_input import completing_input
 from src.utils.interaction import TERMINAL_IO_LOCK
-from src.utils.wake_queue import WAKE_QUEUE
+from src.utils.cron_job_manager import get_cron_job_manager
+
+CRON_JOB_MANAGER = get_cron_job_manager()
+_CRON_QUEUE_THREAD_STARTED = False
 logger = get_log()
 
 
@@ -61,7 +58,7 @@ def _stdin_pending() -> bool:
 def read_user_message(prompt: str) -> str:
     """读取一次用户输入：合并粘贴的额外行，并处理行尾 '\\' 续行。
 
-    持全局终端锁：避免 cron 线程的审批/提问与主 REPL 同时抢 stdin。
+    持全局终端锁：避免审批/提问与主 REPL 同时抢 stdin。
     """
     with TERMINAL_IO_LOCK:
         lines = [completing_input(prompt)]
@@ -159,36 +156,20 @@ def save_session(context: list, session_id: str):
     #保留最近10个会话文件，删除旧的
     clear_session()
 
-def _process_queues_once(brain_agent) -> bool:
-    """处理一次收件箱中的 cron 事件；后台任务完成不唤醒，留给下一次用户轮次注入"""
+def run_agent(user_text: str | None = None):
+    """运行主Agent的入口：用户轮次与 cron 唤醒共用，整轮持 agent_lock。"""
     from src.hooks import hooks_registry
-    from src.tools.toolkits.cron_schedule import CRON_SCHEDULE
+    from src.agents.brain_agent import brain_agent
 
-    #只有 cron 触发唤醒；background 事件留在收件箱，等下一次用户输入时注入
-    if "cron" not in WAKE_QUEUE.pending_kinds(brain_agent.inbox_id):
-        return False
-    #与用户轮次互斥：用户轮次持锁时本轮不执行，200ms 后重试
-    if not CRON_SCHEDULE.agent_lock.acquire(blocking=False):
-        return False
-    try:
-        #持锁二次检查：预检后事件可能已被用户 turn drain
-        kinds = WAKE_QUEUE.pending_kinds(brain_agent.inbox_id)
-        if "cron" not in kinds:
-            return False
+    is_cron = user_text is None
+    with CRON_JOB_MANAGER.agent_lock:
+        #队列可能已被上一轮消费，空唤醒直接返回
+        if is_cron and not CRON_JOB_MANAGER.has_pending_jobs():
+            return
 
-        logger.info("[queue processor] delivering scheduled starts")
-        #cron 唤醒的终端提示：只展示任务 id 与描述，不打印后台任务日志
-        for event in WAKE_QUEUE.peek(brain_agent.inbox_id, "cron"):
-            console.emit(
-                typer.style(
-                    f"\n> [cron trigger] {event.label or event.content}",
-                    fg=typer.colors.GREEN,
-                ),
-                allow_ansi=True,
-            )
-        #定时任务在 Plan 模式下强制以 Build 模式运行（否则执行类工具被禁），执行完毕恢复原模式
+        #cron 唤醒时临时以 Build 运行，结束后恢复原模式
         prev_mode = AGENT_MODE.get()
-        if AGENT_MODE.is_plan():
+        if is_cron and AGENT_MODE.is_plan():
             AGENT_MODE.set(AGENT_MODE.BUILD)
 
         thinking_open = False
@@ -211,41 +192,38 @@ def _process_queues_once(brain_agent) -> bool:
                 thinking_open = False
             console.emit_token("brain", token)
 
-        console.emit(_divider())
         try:
-            brain_agent.run_stream(None, on_token=on_token, on_reasoning=on_reasoning)
+            brain_agent.run_stream(
+                user_text,
+                on_token=on_token,
+                on_reasoning=on_reasoning,
+            )
+            console.flush_tokens()
+            if thinking_open:
+                console.flush_reasoning()
+            console.emit(_divider())
+
+            result = hooks_registry.get_hooks_registry().trigger_hooks("Stop")
+            if result is not None:
+                logger.error(f"Stop钩子触发错误：{result}")
+                typer.echo(typer.style(result, fg=typer.colors.RED, bold=True))
+            # 统计输出后空一行，再回到输入行
+            typer.echo()
+        except Exception as e:
+            typer.echo(
+                typer.style(
+                    f"Ops！Brain_Agent出现故障：{str(e)}",
+                    fg=typer.colors.RED,
+                    bold=True,
+                )
+            )
+            logger.error(f"Brain_Agent出现故障: {str(e)}")
         finally:
-            AGENT_MODE.set(prev_mode)
-
-        console.flush_tokens()
-        if thinking_open:
-            console.flush_reasoning()
-        console.emit(_divider())
-
-        #Stop钩子照常执行并显示统计（与用户轮次一致）
-        result = hooks_registry.get_hooks_registry().trigger_hooks("Stop")
-        if result is not None:
-            logger.error(f"Stop钩子触发错误：{result}")
-            typer.echo(typer.style(result, fg=typer.colors.RED, bold=True))
-        typer.echo()
-        return True
-    except Exception as e:
-        logger.error(f"Brain_Agent出现故障: {str(e)}")
-        typer.echo(typer.style(f"Ops！Brain_Agent出现故障：{str(e)}", fg=typer.colors.RED, bold=True))
-        return False
-    finally:
-        CRON_SCHEDULE.agent_lock.release()
-
-
-def wake_queue_processor_loop():
-    """agent_lock互斥锁保证与用户主线程并发执行"""
-    from src.agents.brain_agent import brain_agent
-    while True:
-        time.sleep(0.2)
-        _process_queues_once(brain_agent)
-
+            if is_cron:
+                AGENT_MODE.set(prev_mode)
 
 def _run_chat(session_id: str):
+    """运行聊天模式"""
     from src.config import API_KEY
     if not API_KEY:
         typer.echo(typer.style(
@@ -259,7 +237,7 @@ def _run_chat(session_id: str):
     # 旧版顶层导入时代的稳定顺序。
     from src.hooks import hooks_registry
     from src.agents.brain_agent import brain_agent
-    from src.tools.toolkits.cron_schedule import CRON_SCHEDULE, start_cron_scheduler
+    _ = hooks_registry  # 保持 hooks 先于 brain_agent 的导入顺序
 
     uname = get_username()
     logger.info(f"{uname} 登陆系统")
@@ -295,60 +273,13 @@ def _run_chat(session_id: str):
 
     get_session_id_container().set_session_id(session_id)
 
-    #启动Scheduled Cron守护线程，在用户空闲时检查并运行定时任务
-    start_cron_scheduler()
-    threading.Thread(target=wake_queue_processor_loop, daemon=True).start()
-    typer.echo(typer.style("\n> [queue processor] Successfully start",fg=typer.colors.GREEN, bold=True))
-    logger.info("Queue Processor Loop Successfully start")
+    #启动 cron 调度线程与队列消费线程
+    global _CRON_QUEUE_THREAD_STARTED
+    CRON_JOB_MANAGER.start_scheduler()
+    if not _CRON_QUEUE_THREAD_STARTED:
+        _CRON_QUEUE_THREAD_STARTED = True
+        threading.Thread(target=cron_queue_processor_loop, daemon=True).start()
     typer.echo()
-
-    def run_agent(user_text: str):
-        thinking_open = False
-        try:
-            with CRON_SCHEDULE.agent_lock:
-                def on_reasoning(token: str):
-                    nonlocal thinking_open
-                    if not thinking_open:
-                        console.emit(
-                            typer.style("Thinking...", fg=typer.colors.BRIGHT_BLACK),
-                            allow_ansi=True,
-                        )
-                        thinking_open = True
-                    console.emit_reasoning_token("brain", token)
-
-                def on_token(token: str):
-                    nonlocal thinking_open
-                    if thinking_open:
-                        console.flush_reasoning()
-                        console.emit(_divider())
-                        thinking_open = False
-                    console.emit_token("brain", token)
-
-                brain_agent.run_stream(
-                    user_text,
-                    on_token=on_token,
-                    on_reasoning=on_reasoning,
-                )
-                console.flush_tokens()
-                if thinking_open:
-                    console.flush_reasoning()
-                console.emit(_divider())
-
-                result = hooks_registry.get_hooks_registry().trigger_hooks("Stop")
-                if result is not None:
-                    logger.error(f"Stop钩子触发错误：{result}")
-                    typer.echo(typer.style(result, fg=typer.colors.RED, bold=True))
-                # 统计输出后空一行，再回到输入行
-                typer.echo()
-        except Exception as e:
-            typer.echo(
-                typer.style(
-                    f"Ops！Brain_Agent出现故障：{str(e)}",
-                    fg=typer.colors.RED,
-                    bold=True,
-                )
-            )
-            logger.error(f"Brain_Agent出现故障: {str(e)}")
 
     while True:
         try:
@@ -362,15 +293,14 @@ def _run_chat(session_id: str):
 
         if cmd in ("/quit", "/exit"):
             typer.echo(typer.style("Bye", fg=typer.colors.BLUE, bold=True))
-            #保存对话历史；与队列线程的 Brain 运行互斥
-            with CRON_SCHEDULE.agent_lock:
+            with CRON_JOB_MANAGER.agent_lock:
                 session = brain_agent.get_context()
                 save_session(session, session_id)
             logger.info(f"{uname} 已成功保存会话并登出系统")
             raise typer.Exit(code=0)
 
         if cmd == "/compact":
-            with CRON_SCHEDULE.agent_lock:
+            with CRON_JOB_MANAGER.agent_lock:
                 brain_agent.set_context(compact_history(brain_agent.get_context()))
             logger.info(f"{uname} 手动压缩历史对话")
             typer.echo(typer.style("已压缩历史对话", fg=typer.colors.GREEN, bold=True))
@@ -415,7 +345,7 @@ def _run_chat(session_id: str):
                 if not option["available"]:
                     typer.echo(typer.style(f"无法选择：{option['note']}", fg=typer.colors.RED))
                     continue
-                with CRON_SCHEDULE.agent_lock:
+                with CRON_JOB_MANAGER.agent_lock:
                     THINKING_STATE.set(option["level"])
                 logger.info(f"{uname} 设置思考强度为 {option['level']}")
                 typer.echo(typer.style(
@@ -426,7 +356,7 @@ def _run_chat(session_id: str):
             continue
 
         if cmd == "/plan":
-            with CRON_SCHEDULE.agent_lock:
+            with CRON_JOB_MANAGER.agent_lock:
                 AGENT_MODE.set(AGENT_MODE.PLAN)
             logger.info(f"{uname} 进入 Plan 模式")
             typer.echo(typer.style(
@@ -436,7 +366,7 @@ def _run_chat(session_id: str):
             continue
 
         if cmd == "/approvals":
-            with CRON_SCHEDULE.agent_lock:
+            with CRON_JOB_MANAGER.agent_lock:
                 AGENT_MODE.set(AGENT_MODE.BUILD)
             logger.info(f"{uname} 进入审批执行模式（Build）")
             typer.echo(typer.style(
@@ -446,7 +376,7 @@ def _run_chat(session_id: str):
             continue
 
         if cmd == "/yolo":
-            with CRON_SCHEDULE.agent_lock:
+            with CRON_JOB_MANAGER.agent_lock:
                 AGENT_MODE.set(AGENT_MODE.AUTO)
             logger.info(f"{uname} 进入 YOLO 免审批模式（Auto）")
             typer.echo(typer.style(
@@ -462,9 +392,23 @@ def _run_chat(session_id: str):
         typer.echo(_divider())
         run_agent(question)
 
+def cron_queue_processor_loop():
+    """守护线程：队列有任务时唤醒 Brain；互斥由 run_agent 的 agent_lock 保证"""
+    while True:
+        time.sleep(0.2)
+        if not CRON_JOB_MANAGER.has_pending_jobs():
+            continue
+        try:
+            run_agent()
+        except Exception as e:
+            logger.error(f"守护线程处理定时任务队列时出错: {str(e)}")
+
 
 def _prompt_api_key_with_prefix(prompt: str, prefix_len: int = 3) -> str:
-    """读取API_KEY，前缀明文回显，其余字符显示为*（POSIX平台逐字符读取）"""
+    """
+    服务于--setup命令，用于API_KEY敏感内容的前3位明文显示，其余用*遮挡
+    读取API_KEY，前缀明文回显，其余字符显示为*（POSIX平台逐字符读取）
+    """
     styled_prompt = typer.style(prompt, fg=typer.colors.CYAN, bold=True)
 
     if os.name != "posix" or not sys.stdin.isatty():

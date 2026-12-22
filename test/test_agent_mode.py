@@ -12,10 +12,6 @@ def check(name, cond, detail=""):
 
 
 from src.utils.agent_mode import AgentMode, AGENT_MODE
-from src.tools.toolkits.cron_schedule import CRON_SCHEDULE
-
-# 阻止定时任务在测试期间触发真实 API 调用
-CRON_SCHEDULE.agent_lock.acquire()
 
 m = AgentMode()
 check("default build", m.get() == AgentMode.BUILD)
@@ -32,12 +28,12 @@ check("set auto", m.is_auto() and m.get() == AgentMode.AUTO and not m.is_plan())
 m.set(AgentMode.BUILD)
 check("leave auto", not m.is_auto())
 
-ALLOWED = {"read", "glob", "grep", "ls", "todo", "web_search", "web_fetch", "load_skill", "list_crons", "question"}
-check("allowed 10 tools", m.allowed_tools() == frozenset(ALLOWED))
+ALLOWED = {"read", "glob", "grep", "ls", "todo", "web_search", "web_fetch", "load_skill", "question"}
+check("allowed 9 tools", m.allowed_tools() == frozenset(ALLOWED))
 
-ALL_TOOLS = ALLOWED | {"bash", "write", "edit", "agent", "schedule_cron", "cancel_cron"}
+ALL_TOOLS = ALLOWED | {"bash", "write", "edit", "agent"}
 forbidden = m.forbidden_tools(ALL_TOOLS)
-check("forbidden set derived", set(forbidden) == {"agent", "bash", "cancel_cron", "edit", "schedule_cron", "write"}, str(forbidden))
+check("forbidden set derived", set(forbidden) == {"agent", "bash", "edit", "write"}, str(forbidden))
 
 desc = m.describe(ALL_TOOLS)
 check("describe mode title", "当前模式：Plan" in desc)
@@ -88,8 +84,6 @@ runner.model = "deepseek-v4-flash"
 runner.context = []
 runner.tool_map = {"noop": {"func": lambda **kw: "ok", "schema": {}}}
 runner.pre_tool_use_lock = threading.Lock()
-runner.background_lock = threading.Lock()
-runner.background_tasks = {}
 
 tool_calls = [
     {"id": "call_1", "type": "function", "function": {"name": "noop", "arguments": "{}"}},
@@ -114,8 +108,6 @@ check("tool messages keep declared order", ids == ["call_1", "call_2", "call_3"]
 check("first tool result is execution result", runner.context[0]["content"] == "ok")
 check("second tool result is hook block", "blocked" in runner.context[1]["content"])
 check("third tool result is skip", "已被跳过" in runner.context[2]["content"])
-
-CRON_SCHEDULE.agent_lock.release()
 
 print(f"\n===== {len(PASS)} passed, {len(FAIL)} failed =====")
 if FAIL:

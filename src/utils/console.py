@@ -1,6 +1,4 @@
 """终端输出：普通输出 + 流式 Markdown/思考链渲染。
-
-不做任何提示符重绘：后台任务、cron、流式回复都直接写入终端。
 """
 from __future__ import annotations
 

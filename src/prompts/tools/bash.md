@@ -29,3 +29,7 @@
 ### Output
 
 Returns `stdout`, `stderr`, and `returncode` (0 = success). On timeout the process is killed and partial output is returned.
+
+### Background tasks
+
+- You can run background tasks by setting `background=True`.

@@ -15,9 +15,6 @@ def check(name, cond, detail=""):
 
 from src.agent_runner import AgentRunner, FINAL_TURN_PROMPT, TURN_LIMIT_FALLBACK
 from src.tools.tools_registry import get_tools_registry
-from src.tools.toolkits.cron_schedule import CRON_SCHEDULE
-
-CRON_SCHEDULE.agent_lock.acquire()
 
 FAKE_SCHEMA = {
     "type": "function",
@@ -217,8 +214,6 @@ final_tool = [m for m in stream_runner3.context if m.get("role") == "tool"][-1]
 check("generated tool_call id non-empty", bool(final_tool.get("tool_call_id")), str(final_tool.get("tool_call_id")))
 check("third run final prompt removed",
       all(FINAL_TURN_PROMPT not in (m.get("content") or "") for m in stream_runner3.context))
-
-CRON_SCHEDULE.agent_lock.release()
 
 print(f"\n===== {len(PASS)} passed, {len(FAIL)} failed =====")
 if FAIL:

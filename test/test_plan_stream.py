@@ -20,14 +20,12 @@ def check(name, cond, detail=""):
 from src.utils.agent_mode import AGENT_MODE, AgentMode
 from src.tools.tools_registry import get_tools_registry
 from src.agent_runner import AgentRunner
-from src.tools.toolkits.cron_schedule import CRON_SCHEDULE
 
-CRON_SCHEDULE.agent_lock.acquire()
-
-ALLOWED = ["read", "glob", "grep", "ls", "todo", "web_search", "web_fetch", "load_skill", "list_crons", "question"]
-FORBIDDEN = ["bash", "write", "edit", "agent", "schedule_cron", "cancel_cron"]
-# 全部内置工具 = Plan 白名单 + Plan 禁用工具
-FULL = ALLOWED + FORBIDDEN
+ALLOWED = ["read", "glob", "grep", "ls", "todo", "web_search", "web_fetch", "load_skill", "question"]
+FORBIDDEN = ["bash", "write", "edit", "agent"]
+CRON_TOOLS = ["schedule_job", "cancel_job", "list_jobs"]
+# 全部内置工具 = Plan 白名单 + Plan 禁用工具 + 定时任务工具
+FULL = ALLOWED + FORBIDDEN + CRON_TOOLS
 
 USAGE = SimpleNamespace(total_tokens=10)
 
@@ -86,7 +84,7 @@ runner.client = client
 runner.run_stream("请规划一个清理临时文件的任务", on_token=lambda t: None)
 
 first_tools = [s["function"]["name"] for s in client.calls[0]["tools"]]
-check("plan schema only 10 tools", sorted(first_tools) == sorted(ALLOWED), str(sorted(first_tools)))
+check("plan schema only 9 tools", sorted(first_tools) == sorted(ALLOWED), str(sorted(first_tools)))
 check("plan schema excludes bash", "bash" not in first_tools)
 check("plan schema excludes all forbidden", not (set(first_tools) & set(FORBIDDEN)))
 
@@ -118,7 +116,7 @@ runner2.run_stream("列出家目录", on_token=lambda t: None)
 
 # MCP 桥接工具（<server>__<tool>）取决于用户 settings，不计入内建全集断言
 first_tools2 = [s["function"]["name"] for s in client2.calls[0]["tools"] if "__" not in s["function"]["name"]]
-check("build schema full 17 tools", sorted(first_tools2) == sorted(FULL), str(len(first_tools2)))
+check("build schema full 16 tools", sorted(first_tools2) == sorted(FULL), str(len(first_tools2)))
 check("build schema has bash", "bash" in first_tools2)
 
 ls_msgs = [m for m in runner2.context if m.get("role") == "tool" and m.get("tool_call_id") == "call_2"]
@@ -152,8 +150,6 @@ check("extract_assistant_msg empty choices safe",
       empty_msg.get("role") == "assistant" and empty_msg.get("content") is None)
 
 AGENT_MODE.set(AgentMode.BUILD)
-CRON_SCHEDULE.agent_lock.release()
-
 print(f"\n===== {len(PASS)} passed, {len(FAIL)} failed =====")
 if FAIL:
     print("FAILED:", FAIL)

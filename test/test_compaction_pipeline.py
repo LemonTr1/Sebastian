@@ -1,7 +1,6 @@
 """上下文压缩管线回归测试（三层 + 应急 + 防重复读取 + 图片压缩 + 重试收敛）。
 
 纯单元测试，不触发真实 API（摘要/对话调用全部使用 fake client）。
-suite 期间持有 CRON_SCHEDULE.agent_lock，避免 cron 线程触发真实 API。
 """
 import json
 import sys
@@ -20,7 +19,6 @@ from src.utils.compaction_pipeline import (
     PERSISTED_REGISTRY, _content_digest, build_persisted_placeholder, PERSISTED_PREFIX,
     compact_view_images, IMAGE_TOKEN_COST,
 )
-from src.tools.toolkits.cron_schedule import CRON_SCHEDULE
 
 TOOL_RESULTS_DIR = Path.home() / ".sebastian" / ".task_outputs" / "tool-results"
 TRANSCRIPTS_DIR = Path.home() / ".sebastian" / ".transcripts"
@@ -84,7 +82,6 @@ def _image_tool_msg(kb: int) -> dict:
 class TestCompactionPipeline(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        CRON_SCHEDULE.agent_lock.acquire()
         cls._pre_tool_files = set(TOOL_RESULTS_DIR.glob("*.txt")) if TOOL_RESULTS_DIR.is_dir() else set()
         cls._pre_transcript_files = set(TRANSCRIPTS_DIR.glob("*")) if TRANSCRIPTS_DIR.is_dir() else set()
 
@@ -94,7 +91,6 @@ class TestCompactionPipeline(unittest.TestCase):
             f.unlink(missing_ok=True)
         for f in set(TRANSCRIPTS_DIR.glob("*")) - cls._pre_transcript_files:
             f.unlink(missing_ok=True)
-        CRON_SCHEDULE.agent_lock.release()
 
     # ---------- 1. 窗口解析 ----------
     def test_window_resolution(self):
@@ -380,17 +376,6 @@ class TestCompactionPipeline(unittest.TestCase):
         runner._update_system_plan()
         self.assertEqual(runner.context[0]["content"].count("<当前任务计划>"), 1)
 
-    # ---------- 11. 后台通知上限 ----------
-    def test_background_notification_cap(self):
-        from src.tools.tools_registry import get_tools_registry
-        from src.agent_runner import AgentRunner
-
-        r2 = AgentRunner.create_runner("TestAgent", "instructions", get_tools_registry())
-        big_out = "B" * 25000
-        note = r2._format_background_notification("bg1", "bash: {}", big_out)
-        self.assertIn("<persisted-output>", note)
-        self.assertNotIn(big_out, note)
-
     # ---------- 12. 上下文占用钩子 ----------
     def test_context_usage_hook(self):
         from src.hooks.stop.context_usage import show_context_usage
@@ -451,8 +436,8 @@ class TestCompactionPipeline(unittest.TestCase):
         consecutive = [
             {"role": "system", "content": "sys"},
             {"role": "user", "content": "TASK_MARKER"},
-            {"role": "user", "content": "CRON_MARKER_1"},
-            {"role": "user", "content": "CRON_MARKER_2"},
+            {"role": "user", "content": "INJECT_MARKER_1"},
+            {"role": "user", "content": "INJECT_MARKER_2"},
             {"role": "assistant", "content": None, "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]},
             {"role": "tool", "tool_call_id": "t1", "content": "r"},
         ]
@@ -460,8 +445,8 @@ class TestCompactionPipeline(unittest.TestCase):
             res_l4 = compact_history([dict(m) for m in consecutive])
         contents_l4 = [m.get("content", "") for m in res_l4]
         self.assertIn("TASK_MARKER", contents_l4)
-        self.assertIn("CRON_MARKER_1", contents_l4)
-        self.assertIn("CRON_MARKER_2", contents_l4)
+        self.assertIn("INJECT_MARKER_1", contents_l4)
+        self.assertIn("INJECT_MARKER_2", contents_l4)
         self.assertEqual(res_l4[0].get("role"), "system")
         self.assertTrue(any("[Compacted]" in c for c in contents_l4))
 
@@ -469,8 +454,8 @@ class TestCompactionPipeline(unittest.TestCase):
             res_re = reactive_compact([dict(m) for m in consecutive])
         contents_re = [m.get("content", "") for m in res_re]
         self.assertIn("TASK_MARKER", contents_re)
-        self.assertIn("CRON_MARKER_1", contents_re)
-        self.assertIn("CRON_MARKER_2", contents_re)
+        self.assertIn("INJECT_MARKER_1", contents_re)
+        self.assertIn("INJECT_MARKER_2", contents_re)
         self.assertEqual(res_re[0].get("role"), "system")
 
         old_summary = {
@@ -481,13 +466,13 @@ class TestCompactionPipeline(unittest.TestCase):
             {"role": "system", "content": "sys"},
             old_summary,
             {"role": "user", "content": "TASK2"},
-            {"role": "user", "content": "CRON2"},
+            {"role": "user", "content": "INJECT2"},
         ]
         with patch("src.utils.compaction_pipeline.get_client", return_value=FakeSummaryClient()):
             res_guard = compact_history([dict(m) for m in guard_conv])
         self.assertTrue(all("OLD_SUMMARY_BODY" not in m.get("content", "") for m in res_guard))
         self.assertTrue(any(m.get("content") == "TASK2" for m in res_guard))
-        self.assertTrue(any(m.get("content") == "CRON2" for m in res_guard))
+        self.assertTrue(any(m.get("content") == "INJECT2" for m in res_guard))
 
     # ---------- 14. 压缩尾部边界跳过运行期注入块 ----------
     def test_tail_boundary_skips_injected_blocks(self):
@@ -499,8 +484,8 @@ class TestCompactionPipeline(unittest.TestCase):
             {"role": "assistant", "content": None, "tool_calls": [{"id": "c1"}]},
             {"role": "tool", "tool_call_id": "c1", "content": "result"},
             {"role": "user", "content": "<TODO>\n1. 修改\n</TODO>"},
-            {"role": "user", "content": "Finish scheduled job cron_1: do x"},
-            {"role": "user", "content": "<task_notification>\n<task_id>bg1</task_id>\n</task_notification>"},
+            {"role": "user", "content": "<SYSTEM_REMINDER>继续</SYSTEM_REMINDER>"},
+            {"role": "user", "content": "<SYSTEM_REMINDER>再继续</SYSTEM_REMINDER>"},
         ]
         start = _tail_start_at_user_boundary(messages)
         self.assertEqual(start, 1)
@@ -514,8 +499,8 @@ class TestCompactionPipeline(unittest.TestCase):
             {"role": "system", "content": "sys"},
             {"role": "assistant", "content": "old"},
             {"role": "tool", "tool_call_id": "c1", "content": "old result"},
-            {"role": "user", "content": "Finish scheduled job cron_1: do x"},
-            {"role": "user", "content": "<task_notification>\n<task_id>bg1</task_id>\n</task_notification>"},
+            {"role": "user", "content": "<SYSTEM_REMINDER>继续</SYSTEM_REMINDER>"},
+            {"role": "user", "content": "<TODO>\n1. 修改\n</TODO>"},
         ]
         self.assertEqual(_tail_start_at_user_boundary(messages), 3)
 

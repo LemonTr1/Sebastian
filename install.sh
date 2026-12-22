@@ -231,7 +231,7 @@ setup_venv() {
     fi
 
     "$UV" pip install --python "$VENV/bin/python" -e "$ROOT_DIR"
-    "$VENV/bin/python" -c "import typer, openai, src; print('依赖导入正常')"
+    "$VENV/bin/python" -c "import typer, openai, prompt_toolkit, src; print('依赖导入正常')"
 }
 
 shell_rc_file() {

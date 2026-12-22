@@ -1,3 +1,6 @@
+from collections.abc import Callable
+
+
 class ToolsRegistry:
     def __init__(self):
         self.hitl_tools: set[str] = set()
@@ -14,6 +17,10 @@ class ToolsRegistry:
             self.agent_tools.setdefault(for_agent, [])
             if tool_name not in self.agent_tools[for_agent]:
                 self.agent_tools[for_agent].append(tool_name)
+
+    def get_tool_func(self, tool_name) -> Callable | None:
+        """获取工具函数指针"""
+        return self.tools_map.get(tool_name, None)[0] if self.tools_map.get(tool_name, None) else None
 
     def get_tool(self, tool_name) -> tuple | None:
         """获取工具元(格式：<工具函数，工具schema>)"""

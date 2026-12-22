@@ -36,8 +36,7 @@ Sebastian is an LLM-powered multi-agent terminal assistant: a central Brain Agen
     - [Sandbox](#sandbox)
     - [Hook System](#hook-system)
     - [Context Compaction](#context-compaction)
-    - [Background Tasks](#background-tasks)
-    - [Scheduled Tasks](#scheduled-tasks)
+    - [Scheduled Jobs](#scheduled-jobs)
     - [Slash Command Completion](#slash-command-completion)
     - [Session Management](#session-management)
     - [Plan / Build / Auto Modes](#plan--build--auto-modes)
@@ -118,7 +117,7 @@ Bypassing any single layer never compromises the whole defense — the value of 
 
 **Principle**: Automation does not mean removing humans from the loop. The final decision on irreversible operations always remains with the user.
 
-**Implementation**: Before dangerous operations (bash / write / edit / agent dispatch / schedule_cron) are executed, the terminal shows the tool name, source agent, and arguments, then waits for `y/N`; approvals and questions are plain blocking `input()` prompts with no prompt redraw. Meanwhile, the memory system enables Sebastian to record user preferences and constraints across sessions — all memory content originates from the user's explicit statements in conversation.
+**Implementation**: Before dangerous operations (bash / write / edit / agent dispatch) are executed, the terminal shows the tool name, source agent, and arguments, then waits for `y/N`; approvals and questions are plain blocking `input()` prompts with no prompt redraw. Meanwhile, the memory system enables Sebastian to record user preferences and constraints across sessions — all memory content originates from the user's explicit statements in conversation.
 
 ---
 
@@ -136,7 +135,7 @@ Bypassing any single layer never compromises the whole defense — the value of 
          │  · Task planning (Todo Manager)           │
          │  · Memory system (select/extract/merge)   │
          │  · Skill loading (Skill Registry)         │
-         │  · Sub-agent dispatch (async-capable)     │
+         │  · Sub-agent dispatch                     │
          └──┬──────────┬──────────┬──────────┬──────┘
             │          │          │          │
     ┌───────▼──┐ ┌─────▼────┐ ┌──▼────┐ ┌──▼────────┐
@@ -150,7 +149,7 @@ Bypassing any single layer never compromises the whole defense — the value of 
     path policy (settings.json) → platform sandbox (bubblewrap / sandbox-exec)
 ```
 
-The **Brain Agent** is the only top-level agent interacting with the user. Its system prompt includes: security rules, task planning instructions, available skills and sub-agents, background execution rules, and a dynamically injected memory index; per-tool usage manuals are delivered inside each tool's JSON Schema description.
+The **Brain Agent** is the only top-level agent interacting with the user. Its system prompt includes: security rules, task planning instructions, available skills and sub-agents, and a dynamically injected memory index; per-tool usage manuals are delivered inside each tool's JSON Schema description.
 
 ---
 
@@ -169,7 +168,7 @@ The Brain Agent routes subtasks to specialized sub-agents via the `agent` tool; 
 
 ### Streaming Markdown Rendering
 
-Brain and cron streaming tokens are rendered line-by-line by `console`: headings, bold/italic, inline code, lists, quotes, and code fences; an incomplete trailing line is flushed at stream end. A single write lock serializes output, so two replies never mix on the same line. When thinking is enabled, the reasoning stream starts with `Thinking...` in dim gray, followed by a divider before the reply; input is a plain `input()` with `> ` (`[PLAN]> ` / `[YOLO]> ` in Plan/YOLO), and HITL approvals/questions read a line from the same terminal.
+Brain streaming tokens are rendered line-by-line by `console`: headings, bold/italic, inline code, lists, quotes, and code fences; an incomplete trailing line is flushed at stream end. A single write lock serializes output, so two replies never mix on the same line. When thinking is enabled, the reasoning stream starts with `Thinking...` in dim gray, followed by a divider before the reply; input is a plain `input()` with `> ` (`[PLAN]> ` / `[YOLO]> ` in Plan/YOLO), and HITL approvals/questions read a line from the same terminal.
 
 ### Tool System
 
@@ -177,7 +176,7 @@ All tools are registered in a central `ToolsRegistry`; each tool carries four at
 
 | Tool | HITL | Description |
 |------|:----:|-------------|
-| `bash` | ✓ | Execute shell commands in the platform sandbox (Linux: bubblewrap; macOS: sandbox-exec; async-capable) |
+| `bash` | ✓ | Execute shell commands in the platform sandbox (Linux: bubblewrap; macOS: sandbox-exec) |
 | `read` | | Read files (text: 10MB cap per read, larger files require offset+limit slices; images png/jpg/jpeg/webp/gif/bmp ≤15MB loaded multimodally for vision models; images with a missing/unknown extension are detected by file header magic bytes) |
 | `write` | ✓ | Overwrite files (PDF/DOCX blocked) |
 | `edit` | ✓ | Exact find-and-replace (supports replaceAll) |
@@ -188,11 +187,11 @@ All tools are registered in a central `ToolsRegistry`; each tool carries four at
 | `web_fetch` | | Web page extraction (DDGS with requests+BeautifulSoup fallback) |
 | `todo` | | Task planning with progress visualization |
 | `load_skill` | | Load a skill document |
-| `agent` | ✓ | Dispatch a sub-agent (async-capable) |
-| `schedule_cron` | ✓ | Register a 5-field Unix cron job |
-| `list_crons` | | List registered cron jobs |
-| `cancel_cron` | ✓ | Cancel a cron job by ID |
-| `question` | | Ask the user a question in the terminal (option number or free input; 300s timeout; timeout/cancel returns unanswered) |
+| `agent` | ✓ | Dispatch a sub-agent |
+| `schedule_job` | ✓ | Register a 5-field cron job (optionally durable) |
+| `cancel_job` | ✓ | Cancel a job, including an unconsumed trigger |
+| `list_jobs` | | List current scheduled jobs |
+| `question` | | Ask the user a question in the terminal (option number or free input; 300s timeout, defaulting to rejection) |
 
 ### MCP Tool Integration
 
@@ -239,12 +238,12 @@ Path policy + human confirmation:
 
 HITL uses terminal confirmation (`src/utils/interaction.py`):
 
-- Before a destructive tool (bash / write / edit / agent dispatch / schedule_cron) runs, the terminal shows the tool name, source agent, and arguments.
-- Default `[y/N]`; empty input, EOF, and non-interactive terminals deny; a timeout passed by the caller also denies.
+- Before a destructive tool (bash / write / edit / agent dispatch) runs, the terminal shows the tool name, source agent, and arguments.
+- Default `[y/N]`; empty input, EOF, non-interactive terminals, and 300 seconds without a response all deny.
 - Tool arguments are ANSI-sanitized before printing to prevent terminal injection.
 - Input is serialized by `TERMINAL_IO_LOCK`: only one prompt can read stdin at a time.
 - **Sub-agent tools are not approved individually**: the main agent's `agent` dispatch still requires approval; approving it authorizes that sub-agent to use its toolset. Check `agent_name` and `task` carefully.
-- Background tasks, sub-agents, and cron output are written directly to the terminal (`console`) with no prompt redraw; cron wakes print a green `[cron trigger]` line.
+- Sub-agent and streaming reply output are written directly to the terminal (`console`) with no prompt redraw.
 - No Tkinter / `DISPLAY` / `python3-tk` dependency; works over SSH, WSL, and headless environments.
 
 ### Agent Questions
@@ -253,7 +252,7 @@ The `question` tool asks the user for input and waits synchronously:
 
 - **Question ≠ approval**: approval answers "may I execute this?" (boolean); a question answers "what exactly do you want?" (text). `question` is **not** a HITL tool.
 - The terminal shows the question and 2-6 mutually exclusive options; the user can enter an option number or free text.
-- Empty answers are re-prompted; default timeout is 300 seconds (`timeout` adjustable, 5-3600).
+- Empty answers are re-prompted; the default timeout is 300 seconds (`timeout` adjustable, 5-3600), and a timeout defaults to rejection.
 - Results are structured: `answered` / `timeout` / `cancelled` / `unavailable` / `error`. Non-`answered` results include a `hint` telling the agent to proceed with defaults or ask in the reply body.
 - Non-interactive terminals return `unavailable`; available in Plan mode.
 
@@ -293,17 +292,13 @@ Context overflow additionally triggers **reactive compaction** (the retry reques
 
 **Four anti-reread defenses**: persisted placeholders carry usage guidance (sha256/size/paging hints); the persisted-file registry is injected into the system prompt (Brain and sub-agents, latest 20 entries); re-persisting identical content triggers a warning; ≥3 times triggers a circuit-breaker warning — the LLM cannot get stuck in a "read large file → compacted → re-read" loop.
 
-### Background Tasks
+### Scheduled Jobs
 
-The `bash` and `agent` tools support `run_in_background=true` for async execution: tasks run in daemon threads and post a `<task_notification>` to the shared inbox (`src/utils/wake_queue.py`) upon completion, but this does not wake the Brain; results are injected on the next user turn. Only fired cron events are consumed by the queue thread, which wakes the Brain when it is idle and streams the run visibly. The Brain's system prompt encodes the scheduling rules: parallelizable tasks are not executed serially, and async tasks do not block the main flow.
-
-### Scheduled Tasks
-
-`schedule_cron` / `list_crons` / `cancel_cron` provide 5-field Unix cron scheduling. Fired jobs are posted to the same wake inbox and injected/executed by the queue thread when the Brain is idle. Registering a job requires HITL approval; jobs may optionally persist across sessions in `~/.sebastian/.scheduled_tasks.json`.
+`schedule_job` / `cancel_job` / `list_jobs` provide 5-field Unix cron scheduling (minute hour day month weekday, Sunday=0). Registration and cancellation require human approval; jobs can be persisted with `durable=true` to `~/.sebastian/.scheduled_jobs.json` and restored on the next start. A scheduler thread matches every second and enqueues fired jobs; the Brain wakes when idle to execute them. Ownership of `agent_lock` is centralized in `run_agent()`: an entire user turn or cron turn holds the lock, and `/plan`, `/approvals`, `/yolo`, `/compact`, `/quit` take the same lock, so the context and mode cannot be mutated concurrently. A cron wake temporarily runs in Build when the mode is Plan, then restores Plan; cancelling a job also removes an unconsumed trigger.
 
 ### Slash Command Completion
 
-Type `/` and press Tab: readline completes slash commands by prefix (e.g. `/pl` → `/plan`, `/mo` → `/model`). There is no live dropdown menu, and Enter no longer auto-executes a unique prefix. Input is plain `input()`; background logs are ANSI-sanitized before being written.
+Typing `/` opens a live command menu filtered as you type (prompt_toolkit, grid layout). Pressing Enter on a unique prefix completes and executes it (e.g. `/yo` → `/yolo`); with multiple matches the menu stays open for further selection. Non-TTY or dumb terminals fall back to plain `input()`; output is ANSI-sanitized before being written to the terminal.
 
 ### Session Management
 
@@ -315,11 +310,10 @@ Type `/` and press Tab: readline completes slash commands by prefix (e.g. `/pl` 
 
 Sebastian provides three working modes — **Plan (`/plan`, read-only planning)**, **Build (`/approvals`, approval mode)** and **Auto (`/yolo`, approval-free execution)**, defaulting to Build on login:
 
-- `/plan` enters Plan: the Brain can only use `read` / `glob` / `grep` / `ls` / `todo` / `web_search` / `web_fetch` / `load_skill` / `list_crons` / `question`; execution tools (`bash` / `write` / `edit` / `agent` / `schedule_cron` / `cancel_cron`) are removed from the tool schemas and rejected at runtime; the system prompt is dynamically injected with research-and-planning-focused guidance, requiring the model to ask the user whether to execute immediately or revise the plan once it is ready
-- `/approvals` restores Build (approval mode): all tools are available, and HITL tools (`bash` / `write` / `edit` / `agent` / `schedule_cron` / `cancel_cron` / all MCP tools) require manual approval in the terminal before execution
+- `/plan` enters Plan: the Brain can only use `read` / `glob` / `grep` / `ls` / `todo` / `web_search` / `web_fetch` / `load_skill` / `question`; execution tools (`bash` / `write` / `edit` / `agent` / `schedule_job` / `cancel_job` / `list_jobs`) are removed from the tool schemas and rejected at runtime; the system prompt is dynamically injected with research-and-planning-focused guidance, requiring the model to ask the user whether to execute immediately or revise the plan once it is ready
+- `/approvals` restores Build (approval mode): all tools are available, and HITL tools (`bash` / `write` / `edit` / `agent` / `schedule_job` / `cancel_job` / all MCP tools) require manual approval in the terminal before execution
 - `/yolo` enters YOLO (Auto): all tools are available and **every tool call skips manual approval** (logged only, not printed to the terminal) — use with caution; `/approvals` restores approval
-- The mode is runtime-only (not persisted); cron tasks woken independently by the queue thread are **temporarily switched to Build** when triggered from Plan, and the previous mode is restored afterwards; if a cron event is consumed by the current user turn first, it stays restricted by the Plan tool whitelist (YOLO already has full tools with no approval, so no switch happens)
-- The terminal prompt shows the current mode: `> ` (Build) / `[PLAN]> ` (Plan) / `[YOLO]> ` (Auto)
+- A cron wake temporarily runs in Build when the current mode is Plan, then restores Plan; the prompt shows `> ` / `[PLAN]> ` / `[YOLO]> ` for the current mode
 
 ### Skill System
 
@@ -450,7 +444,7 @@ Sebastian/
 │
 ├── src/
 │   ├── config.py                   # LLM client config (OpenAI-compatible)
-│   ├── agent_runner.py             # Agent core engine (loop/streaming/HITL lock/background tasks/periodic compaction)
+│   ├── agent_runner.py             # Agent core engine (loop/streaming/HITL lock/periodic compaction)
 │   │
 │   ├── agents/
 │   │   ├── brain_agent.py          # Brain Agent central dispatcher (triage/planning/skills/sub-agents/memory)
@@ -463,14 +457,14 @@ Sebastian/
 │   ├── tools/
 │   │   ├── tools_registry.py       # Central tool registry (per-agent allocation, HITL flags)
 │   │   └── toolkits/               # 16 built-in tools + MCP bridge
-│   │       ├── bash.py             # Sandboxed command execution (async-capable)
+│   │       ├── bash.py             # Sandboxed command execution
 │   │       ├── read.py / write.py / edit.py / ls.py / glob.py / grep.py
 │   │       ├── web_search.py / web_fetch.py
 │   │       ├── question.py         # Pop-up question to the user
 │   │       ├── mcp.py              # Register MCP server tools into ToolsRegistry at startup
 │   │       ├── todo_manager.py     # Task planning / progress reminders
 │   │       ├── skill_registry.py   # Skill document loading
-│   │       ├── cron_schedule.py    # Scheduled tasks
+│   │       ├── cron_job.py         # Cron tools (schedule/cancel/list)
 │   │       └── subagent.py         # Sub-agent spawn/dispatch/dynamic tool registration
 │   │
 │   ├── sandbox/
@@ -500,16 +494,16 @@ Sebastian/
 │   │   ├── thinking.py             # Provider detection + thinking-effort mapping
 │   │   ├── thinking_state.py       # Session-level thinking effort (/model)
 │   │   ├── interaction.py          # Terminal approval/question (blocking input)
-│   │   ├── completion_input.py     # REPL input: readline slash completion
+│   │   ├── completion_input.py     # REPL input: prompt_toolkit slash completion only
 │   │   ├── slash_commands.py       # Slash command list and prefix matching
 │   │   ├── console.py              # Terminal output: emit/streaming Markdown rendering
-│   │   ├── wake_queue.py           # Unified wake inbox: cron/background events → Brain
 │   │   ├── exceptions.py           # Custom exceptions
 │   │   ├── path_policy.py          # Path validation driven by settings.json
 │   │   ├── tokens_caculator.py     # Cumulative token counter
 │   │   ├── session_id_container.py # Session ID container
 │   │   ├── user_info.py            # Current OS username
 │   │   ├── datetime_utils.py       # Formatted time
+│   │   ├── cron_job_manager.py     # Cron scheduler thread / queue / persistence
 │   │   └── load_prompt.py          # Prompt fragment loader
 │   │
 │   └── logs/
@@ -525,7 +519,7 @@ User data directory (`~/.sebastian/`):
 ├── .memory/            # MEMORY.md index + entry files
 ├── session/            # Session archives (JSONL, latest 10 kept)
 ├── logs/               # Application logs
-├── .scheduled_tasks.json
+├── .scheduled_jobs.json  # Durable scheduled jobs
 ├── .transcripts/       # Conversation archives from context compaction
 └── .task_outputs/      # Persisted large tool results
 ```
@@ -538,7 +532,7 @@ User data directory (`~/.sebastian/`):
 |----------|------------|
 | **Language** | Python >= 3.10 |
 | **CLI Framework** | Typer |
-| **REPL Completion** | readline (Tab prefix completion for slash commands) |
+| **REPL Completion** | prompt_toolkit (live slash filtering while typing `/`; `input()` fallback on non-TTY) |
 | **LLM SDK** | OpenAI (compatible with DeepSeek / OpenAI / Ollama / vLLM) |
 | **Sandbox Isolation** | bubblewrap (Linux namespaces) / sandbox-exec (macOS Seatbelt) |
 | **Terminal Approval** | blocking `input()` (no prompt redraw, no GUI dependency) |
@@ -548,7 +542,7 @@ User data directory (`~/.sebastian/`):
 | **Config Management** | python-dotenv |
 | **Build System** | setuptools |
 
-Dependency discipline: core dependencies stay lean — only the pip packages the code actually uses are kept: CLI/LLM/config (typer, openai, python-dotenv), web search & extraction with degradation (ddgs, baidusearch, requests, beautifulsoup4, lxml), and the MCP client (fastmcp), 9 in total, installed on demand.
+Dependency discipline: core dependencies stay lean — only the pip packages the code actually uses are kept: CLI/LLM/config (typer, prompt_toolkit, openai, python-dotenv), web search & extraction with degradation (ddgs, baidusearch, requests, beautifulsoup4, lxml), and the MCP client (fastmcp), 10 in total, installed on demand.
 
 ---
 

@@ -12,18 +12,15 @@ from src.logs.app_log import get_log
 from src.utils.compaction_pipeline import (
     CompactionPipeline,
     reactive_compact,
-    persist_content,
-    NOTIFICATION_CAP,
     PERSISTED_REGISTRY,
-    build_persisted_placeholder,
 )
 from src.utils import console
 from src.utils.memory_system import MEMORY_SYSTEM
 from src.utils.agent_mode import AGENT_MODE
 from src.utils.exceptions import CompactException, SubAgentRuntimeException
-from src.utils.wake_queue import BRAIN_OWNER, WAKE_QUEUE, WakeEvent
 from src.utils.thinking import build_thinking_kwargs, detect_provider
 from src.utils.thinking_state import THINKING_STATE
+from src.utils.cron_job_manager import get_cron_job_manager
 
 #以下为response.choice[0].message对象结构
 #LLM的没有工具调用的回应格式：
@@ -63,6 +60,7 @@ from src.utils.thinking_state import THINKING_STATE
 '''
 
 logger = get_log()
+CRON_JOB_MANAGER = get_cron_job_manager()
 
 # 厂商在进程启动时由 BASE_URL 决定；/model 只切换思考强度，不切换模型
 PROVIDER = detect_provider(BASE_URL)
@@ -97,12 +95,6 @@ class AgentRunner:
         self.model = model or MODEL
         self.client = get_client()
         self.context = []
-        self._bg_counter = 0
-        self.background_tasks: dict[str, dict] = {}
-        self.background_lock = threading.Lock()
-        #统一收件箱地址：Brain 固定，子 Agent 每实例唯一，避免并发同名子 Agent 互相取走事件
-        self.inbox_id = BRAIN_OWNER if name == BRAIN_OWNER else f"{name}#{id(self)}"
-        self._closed = False
         #hitl审批需要加锁
         self.pre_tool_use_lock = threading.Lock()
         #统计本轮tokens消耗需要加锁
@@ -204,100 +196,6 @@ class AgentRunner:
             return {k: v for k, v in self.tool_map.items() if k in allowed}
         return self.tool_map
 
-    def should_run_background(self, name: str, tool_args: dict) -> bool:
-        """判断是否应该在后台运行工具"""
-        if not name.lower() in ["bash", "agent"]:
-            return False
-
-        if tool_args.get("run_in_background"):
-            return True
-
-        return False
-
-    def start_background_task(self, tool_call_id: str, tool_name: str, tool_args: dict, tool_map: dict | None = None) -> str:
-        self._bg_counter += 1
-        bg_id = f"bg_task_{self._bg_counter}"
-        cmd = f"{tool_name}: {json.dumps(tool_args, ensure_ascii=False)}"
-        desc = str(tool_args.get("description") or "").strip()
-
-        def worker():
-            try:
-                active_map = tool_map or self.tool_map
-                func = active_map[tool_name]["func"]
-                result = func(**tool_args)
-            except Exception as e:
-                result = json.dumps({
-                    "success": False,
-                    "error": f"后台任务：{bg_id}出现异常: {str(e)}"
-                }, ensure_ascii=False)
-
-            try:
-                notification = self._format_background_notification(bg_id, cmd, result)
-            except Exception as e:
-                logger.error(f"后台任务 {bg_id} 结果格式化失败：{str(e)}")
-                notification = (
-                    f"<task_notification>\n"
-                    f"  <task_id>{bg_id}</task_id>\n"
-                    f"  <status>completed</status>\n"
-                    f"  <command>{cmd}</command>\n"
-                    f"  <output>结果格式化失败：{str(e)}</output>\n"
-                    f"</task_notification>"
-                )
-
-            if self.name == BRAIN_OWNER:
-                # 后台任务完成只写日志，不打印到终端
-                logger.info(f"[background done] {desc or cmd}")
-            with self.background_lock:
-                self.background_tasks.pop(bg_id, None)
-                #子 Agent 结束后没有人消费它的事件，直接丢弃；Brain 永不关闭
-                if self._closed:
-                    return
-                WAKE_QUEUE.enqueue(WakeEvent(
-                    owner=self.inbox_id,
-                    kind="background",
-                    content=notification,
-                ))
-
-        with self.background_lock:
-            self.background_tasks[bg_id] = {
-                "tool_call_id": tool_call_id,
-                "command": cmd,
-                "status": "running",
-            }
-
-        if self.name == BRAIN_OWNER:
-            try:
-                console.emit(
-                    typer.style(f"\n> [background] 后台任务启动：{desc or cmd[:40]} ... ", fg=typer.colors.GREEN),
-                    allow_ansi=True,
-                )
-            except Exception:
-                pass
-        thread = threading.Thread(target=worker, daemon=True)
-        thread.start()
-        return bg_id
-
-    def _format_background_notification(self, bg_id: str, command: str, output: str) -> str:
-        #后台输出超限时落盘，仅注入占位符（带防重读指引）
-        if len(output) > NOTIFICATION_CAP:
-            file_path, digest, hits = persist_content(output, source="background")
-            output = build_persisted_placeholder(output, file_path, digest, hits)
-        return (
-            f"<task_notification>\n"
-            f"  <task_id>{bg_id}</task_id>\n"
-            f"  <status>completed</status>\n"
-            f"  <command>{command}</command>\n"
-            f"  <output>{output}</output>\n"
-            f"</task_notification>"
-        )
-
-    def _inject_wake_events(self) -> int:
-        """把收件箱中属于本 Agent 的事件注入上下文，返回注入条数"""
-        events = WAKE_QUEUE.drain(self.inbox_id)
-        for event in events:
-            self.context.append({"role": "user", "content": event.content})
-        return len(events)
-
     #执行工具函数
     def _process_tool_calls(self, tool_calls: list, tool_map: dict | None = None) -> bool:
         aborted = False
@@ -348,49 +246,40 @@ class AgentRunner:
                     label = desc or f"{name}({_brief_args(tool_args)})"
                     console.emit(
                         typer.style(
-                            f"\n> [TOOL] {self.name} {label}",
+                            f"\n> [TOOL] {label}",
                             fg=typer.colors.CYAN,
                             dim=True,
                         ),
                         allow_ansi=True,
                     )
 
-                #执行工具
-                if self.should_run_background(name, args):
-                    bg_id = self.start_background_task(tc["id"], name, tool_args, active_map)
+                raw = func(**tool_args)
+                #多模态工具（如 read 读取图片）：content 直接使用 OpenAI content-parts 列表（含 image_url），
+                #让具备视觉能力的模型能接收到图片，而不是被 json.dumps 成字符串丢掉图像信息
+                if isinstance(raw, dict) and raw.get("__multimodal__"):
+                    content_payload = raw.get("parts") or [{"type": "text", "text": ""}]
+                    #优雅降级：当前模型不支持视觉时，剥离 image_url，仅保留文本提示，
+                    #避免纯文本模型收到 image part 触发 OpenAI 兼容 API 400 报错导致 Agent 崩溃
+                    if not is_vision_model(self.model):
+                        content_payload = _downgrade_multimodal(content_payload)
                     new_messages.append({
                         "role": "tool",
                         "tool_call_id": tc["id"],
-                        "content": f"<SYSTEM_REMINDER>Background task {bg_id} started, result will be available when complete.</SYSTEM_REMINDER>"
+                        "content": content_payload
                     })
                 else:
-                    raw = func(**tool_args)
-                    #多模态工具（如 read 读取图片）：content 直接使用 OpenAI content-parts 列表（含 image_url），
-                    #让具备视觉能力的模型能接收到图片，而不是被 json.dumps 成字符串丢掉图像信息
-                    if isinstance(raw, dict) and raw.get("__multimodal__"):
-                        content_payload = raw.get("parts") or [{"type": "text", "text": ""}]
-                        #优雅降级：当前模型不支持视觉时，剥离 image_url，仅保留文本提示，
-                        #避免纯文本模型收到 image part 触发 OpenAI 兼容 API 400 报错导致 Agent 崩溃
-                        if not is_vision_model(self.model):
-                            content_payload = _downgrade_multimodal(content_payload)
-                        new_messages.append({
-                            "role": "tool",
-                            "tool_call_id": tc["id"],
-                            "content": content_payload
-                        })
-                    else:
-                        result = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
-                        new_messages.append({
-                            "role": "tool",
-                            "tool_call_id": tc["id"],
-                            "content": result
-                        })
+                    result = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
+                    new_messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": result
+                    })
 
                 #标记本次AgentLoop中BrainAgent调用了任务管理工具
                 if name == "todo":
                     used_todo = True
                     self._update_system_plan()
-
+                    
             except Exception as e:
                 tool_name = tc.get("function", {}).get("name", "unknown")
                 result = json.dumps(
@@ -406,15 +295,7 @@ class AgentRunner:
 
     #给子Agent用的（退出AgentLoop即清空上下文）
     def run(self, task: str, max_turns: int = 50) -> str:
-        self._closed = False
-        try:
-            return self._run(task, max_turns)
-        finally:
-            #子 Agent 结束后清掉无人消费的事件；后台 worker 也会检查 _closed 不再投递
-            if self.name != BRAIN_OWNER:
-                with self.background_lock:
-                    self._closed = True
-                    WAKE_QUEUE.drop_owner(self.inbox_id)
+        return self._run(task, max_turns)
 
     def _run(self, task: str, max_turns: int = 50) -> str:
         self.last_reply = ""
@@ -422,7 +303,6 @@ class AgentRunner:
         #整个 AgentLoop 复用一次快照，避免运行中途切档
         thinking_level = THINKING_STATE.snapshot()
         self._ensure_system_prompt()
-        self._inject_wake_events()
         self.context.append({"role": "user", "content": task})
 
         tool_schemas = (
@@ -435,8 +315,6 @@ class AgentRunner:
         #AgentLoop
         while True:
             turn += 1
-            #运行中到达的 cron/后台事件在每轮开头注入
-            self._inject_wake_events()
             #最后一轮保留给收尾总结：不给工具，强制模型输出文字
             final_turn = turn >= max_turns
 
@@ -532,19 +410,23 @@ class AgentRunner:
             self._process_tool_calls(tool_calls)
 
     #流式输出，给brain_agent用的
-    def run_stream(self, task: str | None, on_token=None, max_turns: int = 50, on_reasoning=None) -> None:
+    def run_stream(self, task: str | None = None, on_token=None, max_turns: int = 50, on_reasoning=None) -> None:
         self.last_reply = ""
         self.hit_turn_limit = False
         #整个 AgentLoop 复用一次快照，避免运行中途切档
         thinking_level = THINKING_STATE.snapshot()
         self._ensure_system_prompt()
-        injected = self._inject_wake_events()
+
+        # 仅 cron 唤醒（task 为 None）消费队列；用户轮次不抢定时任务
+        fired_jobs = CRON_JOB_MANAGER.consume_cron_queue() if task is None else []
+        for job in fired_jobs:
+            self.context.append({"role": "user", "content": f"<SYSTEM_REMINDER>定时任务触发：{job.prompt}</SYSTEM_REMINDER>"})
+
+        if task is None and not fired_jobs:
+            return
+
         if task is not None:
             self.context.append({"role": "user", "content": task})
-
-        #无用户任务、无待处理事件：队列线程的空唤醒直接结束
-        if task is None and injected == 0:
-            return
 
         #Plan 模式对 Brain 施加工具白名单
         active_map = self._active_tool_map()
@@ -559,8 +441,6 @@ class AgentRunner:
         #AgentLoop
         while True:
             turn += 1
-            #运行中到达的 cron/后台事件在每轮开头注入
-            self._inject_wake_events()
             #最后一轮保留给收尾总结：不给工具，强制模型输出文字
             final_turn = turn >= max_turns
 

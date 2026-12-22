@@ -55,14 +55,6 @@ class TestBashBranches(unittest.TestCase):
         self.assertFalse(out["success"])
         self.assertIn("沙箱初始化失败", out["error"])
 
-    def test_run_in_background_flag_accepted(self):
-        # run_in_background 目前仅存在函数签名/flag 分支入口，验证其可被接受且不破坏正常路径
-        with mock.patch("src.tools.toolkits.bash.create_sandbox") as Sandbox:
-            Sandbox.return_value.run.return_value = {
-                "success": True, "stdout": "", "stderr": "", "returncode": 0}
-            out = json.loads(bash("sleep 1", "desc", run_in_background=True))
-        self.assertTrue(out["success"])
-
 
 class TestBashConstants(unittest.TestCase):
     def test_timeout_constant_defined(self):

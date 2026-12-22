@@ -45,12 +45,6 @@ def build_brain_instructions() -> str:
 
 用 agent 工具调度。子代理有独立上下文，完成后只返回最终结果：
 {get_sub_agent_registry().describe_available()}
-
-## 后台执行
-
-bash 和 agent 支持 run_in_background=true：
-- 放后台：耗时较长，或后续步骤不依赖它的结果
-- 同步执行：只有当前一个任务，或后续步骤依赖它的结果
 """
 
 

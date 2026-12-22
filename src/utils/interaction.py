@@ -1,10 +1,12 @@
-"""终端交互：审批与提问，直接阻塞读取 input()。
+"""终端交互：审批与提问，默认 300 秒未响应视为拒绝。
 
 没有提示符重绘，也没有可插拔 handler：Agent 线程需要审批时就在终端读一行。
 """
 import json
 import os
+import queue
 import re
+import select
 import shutil
 import sys
 import threading
@@ -15,6 +17,7 @@ import typer
 TERMINAL_IO_LOCK = threading.Lock()
 
 MAX_DISPLAY_CHARS = 2000
+DEFAULT_TIMEOUT = 300
 
 
 def terminal_ok() -> bool:
@@ -70,16 +73,77 @@ def _format_args(tool_args: dict) -> str:
     return "\n".join(lines)
 
 
+def _discard_pending_input(fd: int | None) -> None:
+    """超时后丢弃用户已键入但未提交的字符，避免污染下一次输入。"""
+    if fd is None or os.name != "posix":
+        return
+    try:
+        import termios
+        termios.tcflush(fd, termios.TCIFLUSH)
+    except Exception:
+        pass
+
+
+def _read_line(prompt: str, timeout: float | None = DEFAULT_TIMEOUT) -> str | None:
+    """读取一行；超时返回 None，EOF 抛 EOFError。
+
+    POSIX 终端用 select 实现真正的超时；没有 fileno 的环境（测试/特殊流）
+    退回守护线程 + 队列，避免主线程永久阻塞。
+    """
+    if timeout is None:
+        return input(prompt)
+
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+
+    fd = None
+    if os.name == "posix":
+        try:
+            fd = sys.stdin.fileno()
+        except (AttributeError, OSError, ValueError):
+            fd = None
+
+    if fd is not None:
+        try:
+            ready, _, _ = select.select([fd], [], [], timeout)
+        except (OSError, ValueError):
+            ready = None
+        if ready is not None:
+            if not ready:
+                _discard_pending_input(fd)
+                return None
+            line = sys.stdin.readline()
+            if line == "":
+                raise EOFError
+            return line.rstrip("\r\n")
+
+    result: queue.Queue = queue.Queue(maxsize=1)
+
+    def reader():
+        try:
+            result.put(("line", sys.stdin.readline()))
+        except BaseException as e:  # EOF/KeyboardInterrupt 原样抛回主线程
+            result.put(("error", e))
+
+    threading.Thread(target=reader, daemon=True).start()
+    try:
+        kind, value = result.get(timeout=timeout)
+    except queue.Empty:
+        return None
+    if kind == "error":
+        raise value
+    if value == "":
+        raise EOFError
+    return value.rstrip("\r\n")
+
+
 def terminal_confirm(
     tool_name: str,
     tool_args: dict | None = None,
-    timeout: int | None = None,
+    timeout: float | None = DEFAULT_TIMEOUT,
     agent_name: str | None = None,
 ) -> bool:
-    """终端版审批。空输入/EOF/非交互终端均默认拒绝。
-
-    timeout 参数保留兼容，不再实现超时：审批会一直等到用户输入。
-    """
+    """终端版审批。空输入/EOF/非交互终端/超时均默认拒绝。"""
     if not terminal_ok():
         return False
 
@@ -98,10 +162,14 @@ def terminal_confirm(
 
     with TERMINAL_IO_LOCK:
         try:
-            answer = input(_yellow("是否允许？[y/N] "))
+            answer = _read_line(_yellow("是否允许？[y/N] "), timeout)
         except (EOFError, KeyboardInterrupt):
             typer.echo(_yellow("[审批] 未获得输入，已拒绝"))
             return False
+
+    if answer is None:
+        typer.echo(_yellow(f"[审批] {timeout:g} 秒未响应，已默认拒绝"))
+        return False
 
     approved = answer.strip().lower() in ("y", "yes")
     typer.echo(_yellow("[审批] 已允许" if approved else "[审批] 已拒绝"))
@@ -118,11 +186,8 @@ def _question_result(status: str, error: str | None = None) -> dict:
     }
 
 
-def terminal_question(question: str, options: list | None = None, timeout: int | None = None) -> dict:
-    """终端版提问：可输入选项编号或自由文本。
-
-    timeout 参数保留兼容，不再实现超时：会一直等到用户作答。
-    """
+def terminal_question(question: str, options: list | None = None, timeout: float | None = DEFAULT_TIMEOUT) -> dict:
+    """终端版提问：可输入选项编号或自由文本，超时默认拒绝。"""
     options = list(options or [])
 
     if not terminal_ok():
@@ -144,10 +209,14 @@ def terminal_question(question: str, options: list | None = None, timeout: int |
     with TERMINAL_IO_LOCK:
         while True:
             try:
-                line = input(_yellow("回答（编号或文本）: "))
+                line = _read_line(_yellow("回答（编号或文本）: "), timeout)
             except (EOFError, KeyboardInterrupt):
                 typer.echo(_yellow("[提问] 已取消"))
                 return _question_result("cancelled", "用户中断了回答")
+
+            if line is None:
+                typer.echo(_yellow(f"[提问] {timeout:g} 秒未作答，已默认拒绝"))
+                return _question_result("timeout", f"用户 {timeout:g} 秒内未作答")
 
             text = line.strip()
             if options and text.isdigit():

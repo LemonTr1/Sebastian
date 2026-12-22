@@ -35,7 +35,6 @@ Sebastian 是一个基于 LLM 的多 Agent 协作终端助手：主控 Agent 负
     - [沙箱系统](#沙箱系统)
     - [Hook 系统](#hook-系统)
     - [上下文压缩](#上下文压缩)
-    - [后台任务](#后台任务)
     - [定时任务](#定时任务)
     - [斜杠命令补全](#斜杠命令补全)
     - [会话管理](#会话管理)
@@ -117,7 +116,7 @@ LLM 输出 → [路径策略] 按 settings.json 的 deny_read / read_only 校验
 
 **原则**：自动化不等同于无人化。不可逆操作的最终决定权应始终保留给用户。
 
-**实现**：危险操作（bash / write / edit / agent 调度 / schedule_cron）执行前，系统在终端展示工具名、来源 Agent 和参数，等待 `y/N` 确认；审批与提问都是阻塞的普通 `input()`，不做提示符重绘。同时，记忆系统使 Sebastian 能够在跨会话间记录用户偏好与约束——记忆内容均来源于用户在对话中的明确表述。
+**实现**：危险操作（bash / write / edit / agent 调度）执行前，系统在终端展示工具名、来源 Agent 和参数，等待 `y/N` 确认；审批与提问都是阻塞的普通 `input()`，不做提示符重绘。同时，记忆系统使 Sebastian 能够在跨会话间记录用户偏好与约束——记忆内容均来源于用户在对话中的明确表述。
 
 ---
 
@@ -135,7 +134,7 @@ LLM 输出 → [路径策略] 按 settings.json 的 deny_read / read_only 校验
          │  · 任务规划（Todo Manager）                │
          │  · 记忆系统（选择 / 提取 / 整合）          │
          │  · 技能加载（Skill Registry）              │
-         │  · 子Agent调度（支持后台异步）             │
+         │  · 子Agent调度                             │
          └──┬──────────┬──────────┬──────────┬──────┘
             │          │          │          │
     ┌───────▼──┐ ┌─────▼────┐ ┌──▼────┐ ┌──▼────────┐
@@ -149,7 +148,7 @@ LLM 输出 → [路径策略] 按 settings.json 的 deny_read / read_only 校验
     路径策略（settings.json） → 平台沙箱（bubblewrap / sandbox-exec）
 ```
 
-**Brain Agent（主控 Agent）** 是唯一与用户交互的顶层 Agent，其系统提示词包含：安全底线、任务规划指令、可用技能与子 Agent 清单、后台执行规则，以及动态注入的记忆索引；各工具的使用说明则随工具的 JSON Schema 一起下发。
+**Brain Agent（主控 Agent）** 是唯一与用户交互的顶层 Agent，其系统提示词包含：安全底线、任务规划指令、可用技能与子 Agent 清单，以及动态注入的记忆索引；各工具的使用说明则随工具的 JSON Schema 一起下发。
 
 ---
 
@@ -168,7 +167,7 @@ Brain Agent 通过 `agent` 工具将子任务路由至专业化子 Agent；子 A
 
 ### 流式 Markdown 渲染
 
-Brain 与 cron 的流式 token 经过 `console` 按行渲染：标题、粗体/斜体、行内代码、列表、引用、代码块围栏；未闭合的尾行在流结束时 flush。输出由同一把写锁串行化，不会把两段回复混在同一行。开启思考时，思考链以 `Thinking...` 开头、暗灰流式输出，结束后打印分隔线再输出回复；输入行是普通 `input()`，提示符为 `> `（Plan/YOLO 显示 `[PLAN]> ` / `[YOLO]> `），审批与提问直接在终端读取一行。
+Brain 的流式 token 经过 `console` 按行渲染：标题、粗体/斜体、行内代码、列表、引用、代码块围栏；未闭合的尾行在流结束时 flush。输出由同一把写锁串行化，不会把两段回复混在同一行。开启思考时，思考链以 `Thinking...` 开头、暗灰流式输出，结束后打印分隔线再输出回复；输入行是普通 `input()`，提示符为 `> `（Plan/YOLO 显示 `[PLAN]> ` / `[YOLO]> `），审批与提问直接在终端读取一行。
 
 ### 工具系统
 
@@ -176,7 +175,7 @@ Brain 与 cron 的流式 token 经过 `console` 按行渲染：标题、粗体/�
 
 | 工具 | HITL | 说明 |
 |------|:----:|------|
-| `bash` | ✓ | 在平台沙箱中执行 Shell 命令（Linux: bubblewrap；macOS: sandbox-exec；支持后台异步） |
+| `bash` | ✓ | 在平台沙箱中执行 Shell 命令（Linux: bubblewrap；macOS: sandbox-exec） |
 | `read` | | 读取文件（文本单次上限 10MB，超出需用偏移量+行数分片；图片 png/jpg/jpeg/webp/gif/bmp ≤15MB 以多模态加载供视觉模型查看；无扩展名或未知扩展名时按文件头识别图片） |
 | `write` | ✓ | 覆盖写入文件（阻止 PDF/DOCX） |
 | `edit` | ✓ | 精确字符串查找替换（支持 replaceAll） |
@@ -187,10 +186,10 @@ Brain 与 cron 的流式 token 经过 `console` 按行渲染：标题、粗体/�
 | `web_fetch` | | 网页正文提取（DDGS 失败自动降级 requests+BeautifulSoup） |
 | `todo` | | 任务规划与进度可视化 |
 | `load_skill` | | 加载技能文档 |
-| `agent` | ✓ | 调度子 Agent（支持后台异步） |
-| `schedule_cron` | ✓ | 注册 Unix 五段定时任务 |
-| `list_crons` | | 列出已注册定时任务 |
-| `cancel_cron` | ✓ | 按 ID 取消定时任务 |
+| `agent` | ✓ | 调度子 Agent |
+| `schedule_job` | ✓ | 注册 cron 定时任务（五段表达式，可选持久化） |
+| `cancel_job` | ✓ | 取消定时任务（含尚未消费的触发） |
+| `list_jobs` | | 列出当前定时任务 |
 | `question` | | 终端向用户提问（编号选项 + 自由输入，默认 300s 超时；超时/取消返回未作答） |
 
 ### MCP 工具接入
@@ -238,12 +237,12 @@ Sebastian 通过 stdio 方式接入第三方 MCP server，把 server 暴露的�
 
 HITL 使用终端确认（`src/utils/interaction.py`）：
 
-- 危险工具（bash / write / edit / agent 调度 / schedule_cron）执行前，在终端展示工具名、来源 Agent 和参数。
-- 默认 `[y/N]`；空输入、EOF、非交互终端一律拒绝；调用方传入 timeout 时超时拒绝。
+- 危险工具（bash / write / edit / agent 调度）执行前，在终端展示工具名、来源 Agent 和参数。
+- 默认 `[y/N]`；空输入、EOF、非交互终端、300 秒未响应一律拒绝。
 - 所有工具参数打印前会清洗 ANSI 转义，防止终端注入。
 - 输入串行化由 `TERMINAL_IO_LOCK` 保证：同一时刻只有一个终端提示在等待输入。
 - **子 Agent 内部工具不再逐个审批**：主 Agent 的 `agent` 调度仍需审批，批准即授权该子 Agent 在其工具集内执行；审批时请看清 `agent_name` 和 `task`。
-- 后台任务、子 Agent、cron 的输出直接写入终端（`console`），不做提示符重绘；cron 唤醒会打印绿色 `[cron trigger]` 提示。
+- 子 Agent 与流式回复的输出直接写入终端（`console`），不做提示符重绘。
 - 不依赖 Tkinter / `DISPLAY` / `python3-tk`，SSH、WSL、无桌面环境可用。
 
 ### Agent 提问
@@ -252,7 +251,7 @@ HITL 使用终端确认（`src/utils/interaction.py`）：
 
 - **提问 ≠ 审批**：审批回答“是否允许执行”（布尔值），提问回答“具体选什么/是什么”（文本），因此 `question` **不是 HITL 工具**。
 - 终端展示问题与 2-6 个互斥选项；用户可输入编号，也可直接输入自由文本。
-- 空回答会重新提示；默认 300 秒超时（`timeout` 可调，5-3600）。
+- 空回答会重新提示；默认 300 秒超时（`timeout` 可调，5-3600），超时默认拒绝。
 - 结果为结构化状态：`answered` / `timeout` / `cancelled` / `unavailable` / `error`。非 `answered` 时附带 `hint`，引导 Agent 用默认值继续或在正文中提问。
 - 非交互终端返回 `unavailable`；Plan 模式下可用。
 
@@ -292,17 +291,13 @@ HITL 使用终端确认（`src/utils/interaction.py`）：
 
 **防重复读取四道防线**：占位符自带落盘指引（sha256/大小/分页提示）；已落盘文件清单注入 system 提示词（Brain 与子 Agent，最近 20 条环形淘汰）；同内容重复落盘自动告警；累计 ≥3 次触发熔断警告——LLM 不会陷入"读大文件→被压缩→再读"的循环。
 
-### 后台任务
-
-`bash` 与 `agent` 工具支持 `run_in_background=true` 异步执行：任务在守护线程中运行，完成后把 `<task_notification>` 投递到统一收件箱（`src/utils/wake_queue.py`），但不会唤醒 Brain，结果留到下一次用户输入时注入；只有 cron 到期事件会由队列线程在 Brain 空闲时唤醒并可见执行。Brain 的系统提示词内置后台调度规则：可并行执行的任务不串行等待，可异步完成的任务不阻塞主流程。
-
 ### 定时任务
 
-`schedule_cron` / `list_crons` / `cancel_cron` 提供 Unix 五段 cron 调度。到期任务投递到同一个唤醒收件箱，由队列线程在 Brain 空闲时注入并执行。注册定时任务需要 HITL 确认；任务可选择是否跨会话持久化到 `~/.sebastian/.scheduled_tasks.json`。
+`schedule_job` / `cancel_job` / `list_jobs` 提供 Unix 五段 cron 调度（分钟 小时 日 月 星期，周日=0）。注册与取消需要人工审批；任务可选择 `durable=true` 持久化到 `~/.sebastian/.scheduled_jobs.json`，下次启动自动恢复。调度线程每秒匹配一次，命中后进入消费队列，由 Brain 在空闲时唤醒执行。`agent_lock` 的所有权统一在 `run_agent()`：整个用户轮次或 cron 轮次持锁执行，`/plan`、`/approvals`、`/yolo`、`/compact`、`/quit` 也持同一把锁，因此上下文和模式不会被并发修改。cron 在 Plan 下临时切 Build，执行完恢复 Plan；取消任务时也会移除尚未消费的触发。
 
 ### 斜杠命令补全
 
-输入 `/` 后按 Tab，readline 会按前缀补全斜杠命令（如 `/pl` → `/plan`，`/mo` → `/model`）；不提供实时下拉菜单，也不再把唯一前缀的回车直接当成执行。输入行就是普通 `input()`；后台日志先做 ANSI 清洗再输出。
+输入 `/` 时，prompt_toolkit 会实时过滤并展示候选斜杠命令（网格排列）；唯一前缀按 Enter 会补全并执行（如 `/yo` → `/yolo`），多个候选时保留菜单等待继续选择。非 TTY / dumb 终端自动回退到普通 `input()`；输出先做 ANSI 清洗再写入终端。
 
 ### 会话管理
 
@@ -314,11 +309,10 @@ HITL 使用终端确认（`src/utils/interaction.py`）：
 
 Sebastian 提供 **Plan（/plan，只读规划）**、**Build（/approvals，审批执行）** 与 **Auto（/yolo，免审批执行）** 三种模式，登录默认 Build：
 
-- `/plan` 进入 Plan：Brain 仅可用 `read` / `glob` / `grep` / `ls` / `todo` / `web_search` / `web_fetch` / `load_skill` / `list_crons` / `question`，执行类工具（`bash` / `write` / `edit` / `agent` / `schedule_cron` / `cancel_cron`）从工具 schema 中移除并被拒绝执行；system 提示词动态注入"以调研与规划为主"的行为引导，并要求模型在计划完成后主动询问用户：立即退出执行还是修改计划
-- `/approvals` 恢复 Build（审批执行）：全部工具可用，HITL 工具（`bash` / `write` / `edit` / `agent` / `schedule_cron` / `cancel_cron` / 全部 MCP 工具）执行前在终端等待人工审批
+- `/plan` 进入 Plan：Brain 仅可用 `read` / `glob` / `grep` / `ls` / `todo` / `web_search` / `web_fetch` / `load_skill` / `question`，执行类工具（`bash` / `write` / `edit` / `agent` / `schedule_job` / `cancel_job` / `list_jobs`）从工具 schema 中移除并被拒绝执行；system 提示词动态注入"以调研与规划为主"的行为引导，并要求模型在计划完成后主动询问用户：立即退出执行还是修改计划
+- `/approvals` 恢复 Build（审批执行）：全部工具可用，HITL 工具（`bash` / `write` / `edit` / `agent` / `schedule_job` / `cancel_job` / 全部 MCP 工具）执行前在终端等待人工审批
 - `/yolo` 进入 YOLO（Auto）：全部工具可用，且**所有工具调用跳过人工审批**（仅写日志，不在终端打印），请谨慎使用；`/approvals` 恢复审批
-- 模式运行期有效不持久化；由队列线程独立唤醒的定时任务在 Plan 下**临时切 Build** 执行，执行完恢复原模式；若 cron 事件先被当前用户 turn 消费，则按 Plan 工具白名单受限（YOLO 模式工具齐全且免审批，不切换）
-- 终端提示符显示当前模式：`> `（Build）/ `[PLAN]> `（Plan）/ `[YOLO]> `（Auto）
+- cron 唤醒在 Plan 下会临时以 Build 执行，结束后恢复 Plan；终端的 `> ` / `[PLAN]> ` / `[YOLO]> ` 提示当前模式
 
 ### 技能系统
 
@@ -450,7 +444,7 @@ Sebastian/
 │
 ├── src/
 │   ├── config.py                   # LLM客户端配置（OpenAI兼容）
-│   ├── agent_runner.py             # Agent核心引擎（对话循环/流式输出/HITL锁定/后台任务/周期压缩）
+│   ├── agent_runner.py             # Agent核心引擎（对话循环/流式输出/HITL锁定/周期压缩）
 │   │
 │   ├── agents/
 │   │   ├── brain_agent.py          # Brain Agent 中央调度器（分派/任务规划/技能/子Agent/记忆）
@@ -463,14 +457,14 @@ Sebastian/
 │   ├── tools/
 │   │   ├── tools_registry.py       # 工具注册中心（单例，按Agent分配，HITL标记）
 │   │   └── toolkits/               # 16项内置工具 + MCP桥接
-│   │       ├── bash.py             # 沙箱命令执行（支持后台）
+│   │       ├── bash.py             # 沙箱命令执行
 │   │       ├── read.py / write.py / edit.py / ls.py / glob.py / grep.py
 │   │       ├── web_search.py / web_fetch.py
 │   │       ├── question.py         # 终端提问（选项 + 自由输入）
 │   │       ├── mcp.py              # 启动时把MCP server工具动态注册进ToolsRegistry
 │   │       ├── todo_manager.py     # 任务规划/进度提醒
 │   │       ├── skill_registry.py   # 技能文档加载
-│   │       ├── cron_schedule.py    # 定时任务
+│   │       ├── cron_job.py         # 定时任务工具（注册/取消/列表）
 │   │       └── subagent.py         # 子Agent生成/调度/动态工具注册
 │   │
 │   ├── sandbox/
@@ -501,16 +495,16 @@ Sebastian/
 │   │   ├── thinking.py             # 厂商识别与思考强度参数映射
 │   │   ├── thinking_state.py       # 会话级思考强度状态（/model）
 │   │   ├── interaction.py          # 终端审批/提问（阻塞 input）
-│   │   ├── completion_input.py     # REPL 输入：readline 斜杠补全
+│   │   ├── completion_input.py     # REPL 输入：prompt_toolkit 斜杠补全（仅补全）
 │   │   ├── slash_commands.py       # 斜杠命令清单与前缀匹配
 │   │   ├── console.py              # 终端输出：emit/流式 Markdown 渲染
-│   │   ├── wake_queue.py           # 统一唤醒收件箱：cron/后台事件 → Brain
 │   │   ├── exceptions.py           # 自定义异常
 │   │   ├── path_policy.py          # 按 settings.json 校验路径
 │   │   ├── tokens_caculator.py     # 累计Token计数
 │   │   ├── session_id_container.py # 会话ID容器
 │   │   ├── user_info.py            # 当前OS用户名
 │   │   ├── datetime_utils.py       # 格式化时间
+│   │   ├── cron_job_manager.py     # cron 调度线程/队列/持久化
 │   │   └── load_prompt.py          # 提示词片段加载
 │   │
 │   └── logs/
@@ -526,7 +520,7 @@ Sebastian/
 ├── .memory/            # MEMORY.md 索引 + 条目文件
 ├── session/            # 会话存档（JSONL，保留最近10个）
 ├── logs/               # 应用日志
-├── .scheduled_tasks.json
+├── .scheduled_jobs.json  # 持久化定时任务
 ├── .transcripts/       # 上下文压缩时的对话存档
 └── .task_outputs/      # 大工具结果落盘
 ```
@@ -539,7 +533,7 @@ Sebastian/
 |------|------|
 | **语言** | Python >= 3.10 |
 | **CLI 框架** | Typer |
-| **REPL 补全** | readline（Tab 前缀补全斜杠命令） |
+| **REPL 补全** | prompt_toolkit（输入 `/` 时实时过滤候选；非 TTY 回退 `input()`） |
 | **LLM SDK** | OpenAI（兼容 DeepSeek / OpenAI / Ollama / vLLM） |
 | **沙箱隔离** | bubblewrap（Linux 命名空间）/ sandbox-exec（macOS Seatbelt） |
 | **终端审批** | 阻塞 `input()`（无提示符重绘，无图形依赖） |
@@ -549,7 +543,7 @@ Sebastian/
 | **配置管理** | python-dotenv |
 | **构建系统** | setuptools |
 
-依赖控制原则：核心依赖保持精简，仅保留代码实际使用的 pip 包——CLI/LLM/配置类（typer、openai、python-dotenv）、网页搜索与正文提取降级类（ddgs、baidusearch、requests、beautifulsoup4、lxml）、以及 MCP 客户端（fastmcp）合计 9 个，按需内置。
+依赖控制原则：核心依赖保持精简，仅保留代码实际使用的 pip 包——CLI/LLM/配置类（typer、prompt_toolkit、openai、python-dotenv）、网页搜索与正文提取降级类（ddgs、baidusearch、requests、beautifulsoup4、lxml）、以及 MCP 客户端（fastmcp）合计 10 个，按需内置。
 
 ---
 

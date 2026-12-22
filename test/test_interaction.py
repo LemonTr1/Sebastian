@@ -1,10 +1,13 @@
-"""interaction 模块测试：终端审批/提问、ANSI 清洗（直接 input()，无重绘）。"""
+"""interaction 模块测试：终端审批/提问、默认 300 秒超时、ANSI 清洗。"""
 import io
 import os
+import time
 import unittest
 from unittest.mock import patch
 
+from src.utils import interaction
 from src.utils.interaction import (
+    DEFAULT_TIMEOUT,
     sanitize,
     terminal_confirm,
     terminal_question,
@@ -67,6 +70,22 @@ class TestTerminalConfirm(unittest.TestCase):
     def test_eof_denies(self):
         self.assertFalse(self._run([]))
 
+    def test_default_timeout_is_300(self):
+        self.assertEqual(DEFAULT_TIMEOUT, 300)
+
+    def test_default_timeout_accepts_answer(self):
+        stdin = FakeStdin(["y\n"], tty=True)
+        stdout = FakeStdout(tty=True)
+        with patch("sys.stdin", stdin), patch("sys.stdout", stdout):
+            self.assertTrue(terminal_confirm("bash"))
+
+    def test_timeout_denies(self):
+        stdout = FakeStdout(tty=True)
+        with patch("sys.stdin", FakeStdin([], tty=True)), patch("sys.stdout", stdout), \
+                patch.object(interaction, "_read_line", return_value=None):
+            self.assertFalse(terminal_confirm("bash", timeout=300))
+        self.assertIn("默认拒绝", stdout.getvalue())
+
 
 class TestTerminalQuestion(unittest.TestCase):
     def _run(self, lines, options=None, timeout=None, tty=True):
@@ -104,6 +123,33 @@ class TestTerminalQuestion(unittest.TestCase):
     def test_eof_cancels(self):
         res = self._run([])
         self.assertEqual(res["status"], "cancelled")
+
+    def test_timeout_returns_timeout(self):
+        stdout = FakeStdout(tty=True)
+        with patch("sys.stdin", FakeStdin([], tty=True)), patch("sys.stdout", stdout), \
+                patch.object(interaction, "_read_line", return_value=None):
+            res = terminal_question("选一个", ["A", "B"], 300)
+        self.assertEqual(res["status"], "timeout")
+        self.assertIn("默认拒绝", stdout.getvalue())
+
+
+class TestReadLineTimeout(unittest.TestCase):
+    def test_blocking_stream_times_out(self):
+        class BlockingStdin:
+            def isatty(self):
+                return True
+
+            def readline(self):
+                time.sleep(1)
+                return "late\n"
+
+        stdout = FakeStdout(tty=True)
+        start = time.monotonic()
+        with patch("sys.stdin", BlockingStdin()), patch("sys.stdout", stdout):
+            line = interaction._read_line("> ", timeout=0.05)
+        elapsed = time.monotonic() - start
+        self.assertIsNone(line)
+        self.assertLess(elapsed, 0.5)
 
 
 class TestTerminalColor(unittest.TestCase):

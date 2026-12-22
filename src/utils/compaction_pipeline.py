@@ -32,7 +32,6 @@ SUMMARY_TRIGGER = int(CONTEXT_WINDOW * 0.75)              # L3：总 token 触�
 KEEP_RECENT_TOKENS = int(CONTEXT_WINDOW * 0.08)           # L2：保留的近期原始消息预算（微压缩与摘要尾部收口共用）
 SUMMARY_CHUNK_CHARS = 60_000                              # 摘要分块大小（字符）
 PREVIEW_CHARS = 1000                                      # 落盘预览头/尾字符数
-NOTIFICATION_CAP = 20_000                                 # 后台通知落盘线（字符，agent_runner 使用）
 
 TOOL_RESULTS_DIR = Path.home() / ".sebastian" / ".task_outputs" / "tool-results"
 TRANSCRIPTS_DIR = Path.home() / ".sebastian" / ".transcripts"
@@ -49,8 +48,6 @@ SUMMARY_PREFIXES = (
 INJECTED_USER_PREFIXES = (
     "<TODO>",
     "<SYSTEM_REMINDER>",
-    "<task_notification>",
-    "Finish scheduled job ",
 )
 
 
@@ -478,7 +475,7 @@ def summerize_history(messages: list) -> str:
 def _tail_start_at_user_boundary(messages: list) -> int:
     """定位最近一轮对话的起点（保留尾部从该处开始，其余交给摘要）。
 
-    只用真实用户消息做边界：TODO/cron/后台通知/SYSTEM_REMINDER 都是运行期注入，
+    只用真实用户消息做边界：TODO/运行期注入/SYSTEM_REMINDER 都不是，
     若把它们当成“最后一条 user”，当前用户任务会被摘要掉，只留下注入块。
     没有真实用户时（例如上下文为空、只有唤醒事件），回退到末尾连续的注入块，
     保证唤醒内容不会被整段摘要掉；摘要消息本身也排除，避免旧摘要被原样保留。

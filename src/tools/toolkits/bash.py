@@ -8,7 +8,8 @@ TIMEOUT = 180
 
 logger = get_log()
 
-def bash(command: str, description: str, run_in_background: bool = False) -> str:
+def bash(command: str, description: str, background: bool = False) -> str:
+    """执行bash命令"""
     try:
         sandbox = create_sandbox()
         result = sandbox.run(command)
@@ -57,7 +58,6 @@ BASH_SCHEMA = {
             "properties": {
                 "command": {"type": "string", "description": "执行的命令或代码"},
                 "description": {"type": "string", "description": "用自然语言描述本次调用要做什么，会显示在终端"},
-                "run_in_background": {"type": "boolean", "description": "可选，是否在后台以异步方式运行，true表示以异步方式运行，默认为false"},
             },
             "required": ["command", "description"],
         },

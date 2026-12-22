@@ -17,3 +17,22 @@ def match_commands(text: str) -> list[str]:
         return []
     lowered = text.rstrip().lower()
     return [cmd for cmd in SLASH_COMMANDS if cmd.startswith(lowered)]
+
+
+def resolve_enter(text: str) -> tuple[str, str | None]:
+    """决定 Enter 的动作。
+
+    - submit + 命令：唯一匹配时补全并直接执行（/yo -> /yolo）
+    - submit + 原文：普通输入、完整命令、未知斜杠命令
+    - ignore：多个匹配且不是完整命令，保留候选菜单等待继续选择
+    """
+    if not text.startswith("/"):
+        return "submit", text
+
+    stripped = text.rstrip()
+    matches = match_commands(stripped)
+    if len(matches) == 1:
+        return "submit", matches[0]
+    if not matches or stripped.lower() in SLASH_COMMANDS:
+        return "submit", stripped
+    return "ignore", None
