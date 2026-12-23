@@ -116,6 +116,27 @@ class TestTodoManagerReadout(unittest.TestCase):
         self.assertIn("<TODO>", result[1]["content"])
         self.assertIn("</TODO>", result[1]["content"])
 
+    def test_insert_todo_if_needed_skips_duplicate(self):
+        self.manager.update([{"content": "a", "status": "pending"}])
+        ctx = [{"role": "user", "content": "hi"}]
+        ctx = self.manager.insert_todo_if_needed(ctx)
+        self.assertEqual(len(ctx), 2)
+        # 状态未变化时不应重复追加
+        ctx = self.manager.insert_todo_if_needed(ctx)
+        self.assertEqual(len(ctx), 2)
+
+    def test_insert_todo_if_needed_appends_after_change(self):
+        self.manager.update([{"content": "a", "status": "pending"}])
+        ctx = self.manager.insert_todo_if_needed([])
+        self.manager.update([{"content": "a", "status": "completed"}])
+        ctx = self.manager.insert_todo_if_needed(ctx)
+        self.assertEqual(len(ctx), 2)
+        self.assertIn("status='completed'", ctx[1]["content"])
+
+    def test_insert_todo_if_needed_empty_is_noop(self):
+        ctx = [{"role": "user", "content": "hi"}]
+        self.assertIs(self.manager.insert_todo_if_needed(ctx), ctx)
+
     def test_render_calls_typer(self):
         self.manager.update([
             {"content": "done", "status": "completed"},

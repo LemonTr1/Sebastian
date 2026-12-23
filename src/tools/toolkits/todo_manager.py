@@ -117,6 +117,17 @@ class TodoManager:
         context.append({"role": "user", "content": f"<TODO>\n{self.get_normalized()}\n</TODO>"})
         return context
 
+    #仅在当前 TODO 快照不在上下文中时追加，避免每轮重复注入相同内容
+    def insert_todo_if_needed(self, context: list[dict]) -> list[dict]:
+        if not self.state.items:
+            return context
+        current = f"<TODO>\n{self.get_normalized()}\n</TODO>"
+        for msg in context:
+            if msg.get("role") == "user" and msg.get("content") == current:
+                return context
+        context.append({"role": "user", "content": current})
+        return context
+
 TODO_SCHEMA = {
     "type": "function",
     "function": {

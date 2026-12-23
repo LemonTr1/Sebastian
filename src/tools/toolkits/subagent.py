@@ -7,7 +7,10 @@ from src.logs.app_log import get_log
 from src.tools.tools_registry import get_tools_registry
 from src.utils.load_prompt import get_prompt_loader
 from src.utils.exceptions import SubAgentRuntimeException
+from src.utils.background_task_manager import get_background_task_manager
+from src.utils.agent_context import is_subagent_context
 
+BACKGROUND_TASK_MANAGER = get_background_task_manager()
 logger = get_log()
 
 #自定义子代理，如果此路径存在且非空优先从该路径提取
@@ -135,8 +138,24 @@ class SubAgentRegistry:
             lines.append(f"- {name}: {description} (可用工具: {', '.join(tools) if tools else 'None'})")
         return "\n".join(lines)
 
-    def agent(self, agent_name: str, task: str, description: str = "", background: bool = False):
+    def agent(self, agent_name: str, task: str, description: str = "", background: bool = False) -> str:
         """主Agent用于调度子Agent的工具"""
+        #子 Agent 永远不允许嵌套调度，无论同步还是后台
+        if is_subagent_context():
+            logger.warning("子 Agent 尝试调用 agent 工具，已拒绝")
+            return json.dumps({
+                "success": False,
+                "error": "子 Agent 永远不允许调用 agent 工具，禁止嵌套调度。"
+            }, ensure_ascii=False)
+
+        if background:
+            bg_id = BACKGROUND_TASK_MANAGER.start_background_task("agent", {"agent_name": agent_name, "task": task, "description": description})
+            return json.dumps({
+                "success": True,
+                "bg_id": bg_id,
+                "summary": f"后台任务已启动"
+            }, ensure_ascii=False)
+
         try:
             #先给子Agent动态注册工具
             for tool in self.subagent_meta[agent_name].get("tools", []):
@@ -195,6 +214,7 @@ AGENT_SCHEMA = {
                 "agent_name": {"type": "string", "description": "子Agent的名称"},
                 "task": {"type": "string", "description": "以自然语言描述的任务"},
                 "description": {"type": "string", "description": "用自然语言描述本次调用要做什么，会显示在终端"},
+                "background": {"type": "boolean", "description": "是否在后台执行；仅主 Agent 可用，子 Agent 永远不允许调用本工具。后台结果在下一轮 AgentLoop 开始时被动注入，默认False"},
             },
             "required": ["agent_name", "task", "description"],
         },

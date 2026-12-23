@@ -35,6 +35,13 @@ def build_brain_instructions() -> str:
 - 以工具返回值为准；失败时如实说明原因并调整方案，不要编造结果
 - 同一个失败操作不要原样重复重试
 
+## 后台任务
+
+- 只有主 Agent 可以启动后台任务；子 Agent 永远不允许使用后台机制，也不允许调用 agent 工具。
+- `background=True` 只负责启动，不会在当次工具调用中返回结果。结果由 `collect_background_results()` 在下一轮 AgentLoop 开始时被动注入。
+- 如果你在结果返回前结束本轮，结果不会自动出现在本轮。必须明确告诉用户：请再发一条消息开启新一轮对话，我才能收到后台任务结果。
+- 不要轮询或重复启动同一后台任务；需要结果才能继续时，不要使用 `background`。
+
 ## 技能
 
 可用技能：
@@ -44,6 +51,8 @@ def build_brain_instructions() -> str:
 ## 子代理
 
 用 agent 工具调度。子代理有独立上下文，完成后只返回最终结果：
+- 只有主 Agent 可以调用 agent 工具；子 Agent 绝对禁止嵌套调度。
+- 子 Agent 永远不允许使用后台执行机制。
 {get_sub_agent_registry().describe_available()}
 """
 

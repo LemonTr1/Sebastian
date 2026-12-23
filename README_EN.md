@@ -290,11 +290,50 @@ Triggers are token-based throughout — no message-count trimming. A count thres
 
 Context overflow additionally triggers **reactive compaction** (the retry request is rebuilt from the compacted context, up to 3 retries — guaranteed to converge); at the end of each turn the terminal shows current context usage (colored by the 75%/95% thresholds); `/compact` triggers compaction manually. Token estimation is heuristic (CJK≈1, others≈0.25/char) with no extra dependency.
 
+**TODO plan injection and compaction**: `<TODO>` blocks may be compacted and are not on a protection list. After each turn's compaction and background-result collection, and before the first model call, the AgentLoop checks whether the current task-plan snapshot is still in the context and appends it only when missing. The same rule refreshes it after tool execution. So the current plan remains visible after historical copies are summarized, while unchanged state does not accumulate duplicate `<TODO>` blocks every turn.
+
 **Four anti-reread defenses**: persisted placeholders carry usage guidance (sha256/size/paging hints); the persisted-file registry is injected into the system prompt (Brain and sub-agents, latest 20 entries); re-persisting identical content triggers a warning; ≥3 times triggers a circuit-breaker warning — the LLM cannot get stuck in a "read large file → compacted → re-read" loop.
 
 ### Scheduled Jobs
 
 `schedule_job` / `cancel_job` / `list_jobs` provide 5-field Unix cron scheduling (minute hour day month weekday, Sunday=0). Registration and cancellation require human approval; jobs can be persisted with `durable=true` to `~/.sebastian/.scheduled_jobs.json` and restored on the next start. A scheduler thread matches every second and enqueues fired jobs; the Brain wakes when idle to execute them. Ownership of `agent_lock` is centralized in `run_agent()`: an entire user turn or cron turn holds the lock, and `/plan`, `/approvals`, `/yolo`, `/compact`, `/quit` take the same lock, so the context and mode cannot be mutated concurrently. A cron wake temporarily runs in Build when the mode is Plan, then restores Plan; cancelling a job also removes an unconsumed trigger.
+
+#### Under the Hood
+
+```text
+1. Startup
+   start_scheduler()
+     → load_durable_jobs()        # .scheduled_jobs.json
+     → Thread(cron_scheduler_loop, daemon=True)
+   Thread(cron_queue_processor_loop, daemon=True)
+
+2. Registration
+   schedule_job(cron="*/2 * * * *", prompt="run date", durable=True)
+     → writes to scheduled_jobs
+     → writes .scheduled_jobs.json immediately when durable=True
+     → the tool is HITL: a yellow approval is required before registration
+
+3. Trigger
+   The scheduler checks every 1 second (not every 2 minutes)
+     → cron_matches hits → cron_queue.append(job)
+   queue_processor_loop polls every 0.2 seconds
+     → run_agent() acquires agent_lock (waits while a user turn is busy)
+     → run_stream(None) consumes the queue
+     → injects <SYSTEM_REMINDER>定时任务触发：run date</SYSTEM_REMINDER>
+     → the LLM calls bash(date); bash still requires HITL approval
+       (Plan is temporarily switched to Build, but approval is not skipped; only YOLO is approval-free)
+
+4. Shutdown
+   Daemon threads exit with the process
+   Durable jobs remain in .scheduled_jobs.json
+   start_scheduler() restores them on the next startup
+```
+
+Notes:
+
+- **Non-durable jobs run once**: they are removed from `scheduled_jobs` immediately after firing; only `durable=true` jobs keep repeating on their cron schedule.
+- **"Agent idle" does not mean "the user is not typing"**: when the user sits at the prompt, `agent_lock` is free, so cron runs immediately and may disturb the current input line.
+- **Persistence timing**: durable jobs are written at registration; firing does not rewrite the file, since the job definition is unchanged.
 
 ### Slash Command Completion
 

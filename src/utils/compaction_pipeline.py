@@ -44,7 +44,7 @@ SUMMARY_PREFIXES = (
     f"{PERSISTED_PREFIX}\n[Reactive compacted]",
 )
 
-# 运行期注入的 user 消息：不属于“当前用户轮”的边界
+# 运行期注入的 user 消息：不属于“当前用户轮”的边界    
 INJECTED_USER_PREFIXES = (
     "<TODO>",
     "<SYSTEM_REMINDER>",

@@ -32,4 +32,8 @@ Returns `stdout`, `stderr`, and `returncode` (0 = success). On timeout the proce
 
 ### Background tasks
 
-- You can run background tasks by setting `background=True`.
+- **Main Agent only.** Sub-agents must never use background execution; `background=True` from a sub-agent is automatically downgraded to synchronous execution.
+- `background=True` returns a `bg_id` immediately; the command keeps running after the current model call.
+- Results are collected passively by `collect_background_results()` at the start of the next AgentLoop turn. The starting call never returns the result.
+- If you end the current turn before the task completes, the result cannot arrive in this turn. Tell the user explicitly: send a new message / start a new chat round so the next AgentLoop can collect and deliver the background result.
+- Do not poll or repeat the same command while a background task is running. If you need the result to decide the next step, run it in the foreground.

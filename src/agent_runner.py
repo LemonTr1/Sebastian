@@ -17,10 +17,12 @@ from src.utils.compaction_pipeline import (
 from src.utils import console
 from src.utils.memory_system import MEMORY_SYSTEM
 from src.utils.agent_mode import AGENT_MODE
+from src.utils.agent_context import CURRENT_AGENT
 from src.utils.exceptions import CompactException, SubAgentRuntimeException
 from src.utils.thinking import build_thinking_kwargs, detect_provider
 from src.utils.thinking_state import THINKING_STATE
 from src.utils.cron_job_manager import get_cron_job_manager
+from src.utils.background_task_manager import get_background_task_manager
 
 #以下为response.choice[0].message对象结构
 #LLM的没有工具调用的回应格式：
@@ -61,6 +63,7 @@ from src.utils.cron_job_manager import get_cron_job_manager
 
 logger = get_log()
 CRON_JOB_MANAGER = get_cron_job_manager()
+BACKGROUND_TASK_MANAGER = get_background_task_manager()
 
 # 厂商在进程启动时由 BASE_URL 决定；/model 只切换思考强度，不切换模型
 PROVIDER = detect_provider(BASE_URL)
@@ -214,6 +217,16 @@ class AgentRunner:
                 continue
 
             name = tc.get("function", {}).get("name", "")
+            #子 Agent 绝对禁止嵌套调度：即使工具表被误配置也在这里硬拦截
+            if self.name != "Brain_Agent" and name == "agent":
+                result = json.dumps(
+                    {"error": "子 Agent 永远不允许调用 agent 工具，禁止嵌套调度。"},
+                    ensure_ascii=False,
+                )
+                new_messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
+                logger.warning(f"{self.name} 尝试调用 agent 工具，已拒绝")
+                continue
+
             #Plan 模式硬限制：白名单外的工具直接拒绝（先于钩子与执行）
             if name and name not in active_map:
                 result = json.dumps(
@@ -253,7 +266,12 @@ class AgentRunner:
                         allow_ansi=True,
                     )
 
-                raw = func(**tool_args)
+                #工具执行期间传递当前 Agent 身份，供 bash/agent 判断后台权限
+                agent_token = CURRENT_AGENT.set(self.name)
+                try:
+                    raw = func(**tool_args)
+                finally:
+                    CURRENT_AGENT.reset(agent_token)
                 #多模态工具（如 read 读取图片）：content 直接使用 OpenAI content-parts 列表（含 image_url），
                 #让具备视觉能力的模型能接收到图片，而不是被 json.dumps 成字符串丢掉图像信息
                 if isinstance(raw, dict) and raw.get("__multimodal__"):
@@ -450,9 +468,20 @@ class AgentRunner:
             except CompactException as e:
                 logger.error(f"\n [ERROR]{e} \n ")
                 typer.echo(typer.style(f"\n [ERROR]{e} \n ", fg=typer.colors.RED, bold=True))
+            
             #压缩后兜底恢复system提示词
             if self.context and self.context[0].get("role") != "system":
                 self._ensure_system_prompt()
+
+            # 上下文压缩完后收集所有已经完成的后台任务结果（防压缩）
+            notifications = BACKGROUND_TASK_MANAGER.collect_background_results()
+            if notifications:
+                typer.echo(typer.style(f"[Background]后台任务已完成数量：{len(notifications)}", fg=typer.colors.GREEN))
+                for notification in notifications:
+                    self.context.append({"role": "user", "content": notification})
+
+            #压缩可能把上一轮的<TODO>摘要掉，在首次模型调用前补回当前计划
+            self.context = todo().insert_todo_if_needed(self.context)
 
             if final_turn:
                 self.hit_turn_limit = True
@@ -639,8 +668,8 @@ class AgentRunner:
                     #插入一条系统提示
                     self.context.append({"role": "user", "content": reminder})
             
-            #每轮AgentLoop结束后插入todo列表，确保todo列表不会被压缩管线压缩掉
-            self.context = todo().insert_todo_into_context(self.context)
+            #每轮AgentLoop结束后刷新todo列表，内容未变化时不重复追加
+            self.context = todo().insert_todo_if_needed(self.context)
 
     #提供外界获取上下文的接口
     def get_context(self):

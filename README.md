@@ -289,11 +289,50 @@ HITL 使用终端确认（`src/utils/interaction.py`）：
 
 上下文溢出时另触发**应急反应式压缩**（压缩后重建请求，最多 3 次重试，可收敛）；每轮对话结束终端显示当前上下文占用（按 75%/95% 阈值着色）；`/compact` 命令可手动触发。压缩管线采用启发式 token 估算（CJK≈1、其他≈0.25/字符），不引入额外依赖。
 
+**TODO 计划注入与压缩**：`<TODO>` 块允许被压缩，不进入保护名单。AgentLoop 在每轮压缩与后台结果收集之后、首次模型调用之前，检查当前任务计划的快照是否还在上下文中——只有缺失时才追加；工具执行后也按同一规则刷新。因此历史副本被摘要掉后当前计划仍可见，同时状态未变化时不会每轮累积重复的 `<TODO>` 块。
+
 **防重复读取四道防线**：占位符自带落盘指引（sha256/大小/分页提示）；已落盘文件清单注入 system 提示词（Brain 与子 Agent，最近 20 条环形淘汰）；同内容重复落盘自动告警；累计 ≥3 次触发熔断警告——LLM 不会陷入"读大文件→被压缩→再读"的循环。
 
 ### 定时任务
 
 `schedule_job` / `cancel_job` / `list_jobs` 提供 Unix 五段 cron 调度（分钟 小时 日 月 星期，周日=0）。注册与取消需要人工审批；任务可选择 `durable=true` 持久化到 `~/.sebastian/.scheduled_jobs.json`，下次启动自动恢复。调度线程每秒匹配一次，命中后进入消费队列，由 Brain 在空闲时唤醒执行。`agent_lock` 的所有权统一在 `run_agent()`：整个用户轮次或 cron 轮次持锁执行，`/plan`、`/approvals`、`/yolo`、`/compact`、`/quit` 也持同一把锁，因此上下文和模式不会被并发修改。cron 在 Plan 下临时切 Build，执行完恢复 Plan；取消任务时也会移除尚未消费的触发。
+
+#### 底层运行机制
+
+```text
+1. 启动
+   start_scheduler()
+     → load_durable_jobs()        # .scheduled_jobs.json
+     → Thread(cron_scheduler_loop, daemon=True)
+   Thread(cron_queue_processor_loop, daemon=True)
+
+2. 注册
+   schedule_job(cron="*/2 * * * *", prompt="run date", durable=True)
+     → 写入 scheduled_jobs
+     → durable=True 时立即写 .scheduled_jobs.json
+     → 该工具是 HITL，注册前需要黄色审批
+
+3. 触发
+   调度线程每 1 秒检查一次（不是每 2 分钟检查一次）
+     → cron_matches 命中 → cron_queue.append(job)
+   queue_processor_loop 每 0.2 秒轮询
+     → run_agent() 抢 agent_lock（用户轮次忙时等待）
+     → run_stream(None) 消费队列
+     → 注入 <SYSTEM_REMINDER>定时任务触发：run date</SYSTEM_REMINDER>
+     → LLM 调 bash(date)，bash 仍需 HITL 审批
+       （Plan 下会临时切 Build，但不会跳过审批；YOLO 才免审批）
+
+4. 关闭
+   daemon 线程随进程退出
+   durable 任务还在 .scheduled_jobs.json
+   下次启动 start_scheduler() 恢复
+```
+
+补充：
+
+- **非 durable 任务只执行一次**：调度命中后立即从 `scheduled_jobs` 移除；只有 `durable=true` 的任务会持续按 cron 重复。
+- **“Agent 空闲”不等于“用户没在输入”**：用户停在输入行时 `agent_lock` 是空闲的，cron 会立即运行并在终端输出，可能打断当前输入行。
+- **更新时机**：durable 任务在注册时写盘；执行命中本身不再重复写盘，任务定义保持不变。
 
 ### 斜杠命令补全
 
