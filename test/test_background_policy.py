@@ -71,7 +71,7 @@ class TestAgentToolPermission(unittest.TestCase):
             "src.tools.toolkits.subagent.BACKGROUND_TASK_MANAGER.start_background_task"
         ) as start:
             payload = json.loads(
-                SUB_AGENT_REGISTRY.agent("CodeWriter", "task", "desc", background=True)
+                SUB_AGENT_REGISTRY.agent("code-writer", "task", "desc", background=True)
             )
 
         self.assertFalse(payload["success"])
@@ -84,7 +84,7 @@ class TestAgentToolPermission(unittest.TestCase):
             return_value="bg_0002",
         ) as start:
             payload = json.loads(
-                SUB_AGENT_REGISTRY.agent("CodeWriter", "task", "desc", background=True)
+                SUB_AGENT_REGISTRY.agent("code-writer", "task", "desc", background=True)
             )
 
         self.assertTrue(payload["success"])

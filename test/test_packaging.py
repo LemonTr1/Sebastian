@@ -51,7 +51,7 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("settings.json", package_data["src"])
         self.assertIn("prompts/*.md", package_data["src"])
         self.assertIn("prompts/tools/*.md", package_data["src"])
-        self.assertEqual(package_data["src.agents"], ["subagents/*.md"])
+        self.assertNotIn("src.agents", package_data)
 
 
 if __name__ == "__main__":

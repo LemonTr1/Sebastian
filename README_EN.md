@@ -17,7 +17,7 @@ Sebastian is an LLM-powered multi-agent terminal assistant: a central Brain Agen
 - [Sebastian — Multi-Agent Intelligent Task Assistant](#sebastian--multi-agent-intelligent-task-assistant)
   - [Table of Contents](#table-of-contents)
   - [Design Philosophy](#design-philosophy)
-    - [1. Declarative Design — Capability Is a File](#1-declarative-design--capability-is-a-file)
+    - [1. Declarative Design — Configuration as Capability](#1-declarative-design--configuration-as-capability)
     - [2. Separation of Command and Execution — The Brain Agent Does Not Execute Tasks](#2-separation-of-command-and-execution--the-brain-agent-does-not-execute-tasks)
     - [3. Never Trust the LLM — Model Output Must Pass Security Checks First](#3-never-trust-the-llm--model-output-must-pass-security-checks-first)
     - [4. Isolation over Trust — Security Through Boundaries](#4-isolation-over-trust--security-through-boundaries)
@@ -61,22 +61,22 @@ Sebastian is an LLM-powered multi-agent terminal assistant: a central Brain Agen
 
 Every design decision in Sebastian corresponds to an explicit design principle. Understanding these principles means understanding the design of the entire system.
 
-### 1. Declarative Design — Capability Is a File
+### 1. Declarative Design — Configuration as Capability
 
 **Principle**: Extending system capabilities should not require modifying core code.
 
-**Implementation**: Sub-agents and skills are defined as plain Markdown files (`YAML frontmatter` + body) placed in convention directories, discovered and registered automatically at startup:
+**Implementation**: Sub-agent definitions live in `agents.subagents` inside `settings.json`; on first startup the built-in `src/settings.json` is copied to `~/.sebastian/.settings.json`, which is then the runtime source. Skills remain Markdown-defined:
 
-- Add a sub-agent → place a `.md` definition file in `src/agents/subagents/` (or the user directory `~/.sebastian/.agents/`)
+- Add a sub-agent → add an entry under `agents.subagents` in `src/settings.json` or `~/.sebastian/.settings.json`
 - Add a skill → place a definition file at `~/.sebastian/skills/<name>/SKILL.md`
 
-No code changes required; effective upon restart. Extensibility is guaranteed by filesystem conventions (Convention over Configuration), rather than config formats or plugin APIs.
+No code changes required; effective upon restart. Extensibility is guaranteed by configuration and filesystem conventions (Convention over Configuration), rather than hardcoding or plugin APIs.
 
 ### 2. Separation of Command and Execution — The Brain Agent Does Not Execute Tasks
 
 **Principle**: An agent serving as both commander and executor will find its context size hard to control.
 
-**Implementation**: The Brain Agent is responsible only for intent parsing and task triage — understanding user intent, planning tasks, dispatching sub-agents, and summarizing results. The four sub-agents (CodeWriter / CodeReviewer / TestRunner / WebSearchAgent) each maintain an isolated LLM context, a dedicated toolset, and their own system prompt, and are destroyed upon task completion. Single responsibility, focused prompts, undisturbed context.
+**Implementation**: The Brain Agent is responsible only for intent parsing and task triage — understanding user intent, planning tasks, dispatching sub-agents, and summarizing results. The five sub-agents (CodeWriter / CodeReviewer / PlanAgent / TestRunner / WebSearchAgent) each maintain an isolated LLM context, a dedicated toolset, and their own system prompt, and are destroyed upon task completion. Single responsibility, focused prompts, undisturbed context.
 
 ### 3. Never Trust the LLM — Model Output Must Pass Security Checks First
 
@@ -157,14 +157,15 @@ The **Brain Agent** is the only top-level agent interacting with the user. Its s
 
 ### Multi-Agent Collaboration
 
-The Brain Agent routes subtasks to specialized sub-agents via the `agent` tool; sub-agents are destroyed after completion and return only their final result for natural-language summarization. Sub-agent definitions are plain Markdown (`YAML frontmatter` + body), with user-level overrides supported.
+The Brain Agent routes subtasks to specialized sub-agents via the `agent` tool; sub-agents are destroyed after completion and return only their final result for natural-language summarization. Sub-agent definitions live in `agents.subagents` inside `settings.json` (copied to `~/.sebastian/.settings.json` on first startup), with user-level overrides supported.
 
 | Sub-Agent | Tools | Role |
 |-----------|-------|------|
-| **CodeWriter** | read, ls, glob, write, edit, grep | Read and understand existing code, generate new code |
-| **CodeReviewer** | read, ls, glob, grep | Review code quality, style, and potential issues |
-| **TestRunner** | read, ls, bash, grep, glob | Run tests and report results (never edits test code) |
-| **WebSearchAgent** | web_search, web_fetch | Web search and page content extraction |
+| **code-writer** | read, ls, glob, write, edit, grep | Read and understand existing code, generate new code |
+| **code-reviewer** | read, ls, glob, grep | Review code quality, style, and potential issues |
+| **plan-agent** | read, ls, grep, glob, bash | Read-only investigation and concrete implementation planning |
+| **test-runner** | read, ls, bash, grep, glob | Run tests and report results (never edits test code) |
+| **web-search-agent** | web_search, web_fetch | Web search and page content extraction |
 
 ### Streaming Markdown Rendering
 
@@ -461,6 +462,10 @@ sebastian setup                 # API configuration wizard (masked key input)
 | `/yolo` | Enter YOLO approval-free mode (all tools, no manual approval) |
 | `/model` | Set thinking effort: off / medium (default) / max; session-only |
 | `/compact` | Manually trigger LLM summarization compaction |
+| `/cron` | List all scheduled cron jobs |
+| `/background` | List currently running background tasks |
+| `/tools` | List tools available to the main Agent with brief descriptions |
+| `/help` | Show usage for all commands |
 | `Ctrl+C` / `Ctrl+D` | Exit without saving |
 
 ### Thinking Effort
@@ -486,12 +491,7 @@ Sebastian/
 │   ├── agent_runner.py             # Agent core engine (loop/streaming/HITL lock/periodic compaction)
 │   │
 │   ├── agents/
-│   │   ├── brain_agent.py          # Brain Agent central dispatcher (triage/planning/skills/sub-agents/memory)
-│   │   └── subagents/              # Sub-agent definitions (Markdown + YAML frontmatter)
-│   │       ├── code-writer.md      # Code writer agent (6 tools)
-│   │       ├── code-reviewer.md    # Code reviewer agent (4 tools)
-│   │       ├── test-runner.md      # Test runner agent (5 tools)
-│   │       └── web-search-agent.md # Web search agent (2 tools)
+│   │   └── brain_agent.py          # Brain Agent central dispatcher (triage/planning/skills/sub-agents/memory)
 │   │
 │   ├── tools/
 │   │   ├── tools_registry.py       # Central tool registry (per-agent allocation, HITL flags)
@@ -553,8 +553,9 @@ User data directory (`~/.sebastian/`):
 
 ```
 ~/.sebastian/
+├── settings.json       # User config (mcp/sandbox, etc.)
+├── .settings.json      # Sub-agent config (copied from src/settings.json on first run)
 ├── skills/             # Skill documents (SKILL.md)
-├── .agents/            # User-defined sub-agents (override built-ins)
 ├── .memory/            # MEMORY.md index + entry files
 ├── session/            # Session archives (JSONL, latest 10 kept)
 ├── logs/               # Application logs

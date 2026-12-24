@@ -1,7 +1,6 @@
+import typer
 import json
 from pathlib import Path
-import typer
-import re
 from typing import List, Optional, NamedTuple
 from src.logs.app_log import get_log
 from src.tools.tools_registry import get_tools_registry
@@ -13,128 +12,120 @@ from src.utils.agent_context import is_subagent_context
 BACKGROUND_TASK_MANAGER = get_background_task_manager()
 logger = get_log()
 
-#自定义子代理，如果此路径存在且非空优先从该路径提取
-PRIVILEGE_DIR = Path.home() / ".sebastian" / ".agents"
-
-#如果上述路径不存在则使用默认子代理
-DEFAULT_DIR = Path(__file__).parent.parent.parent / "agents" / "subagents"
+#自定义子代理配置文件
+SUBAGENTS_SETTINGS = Path.home() / ".sebastian" / ".settings.json"
+DEFAULT_SETTINGS = Path(__file__).parent.parent.parent / "settings.json"
 
 class SubAgentConfig(NamedTuple):
-    name: Optional[str]
-    description: Optional[str]
-    tools: List[str]
-    body: str
+    name: Optional[str] 
+    description: Optional[str] 
+    tools: List[str] 
+    prompt: str 
 
 class SubAgentRegistry:
     def __init__(self):
-        self.subagent_dir = PRIVILEGE_DIR
+        self.subagent_settings = SUBAGENTS_SETTINGS
         self.subagent_meta: dict[str, dict] = {}
         self._load_all()
 
-    def _parse_frontmatter(self, file_name: str, content: str) -> SubAgentConfig:
+    def _parse_settings(self, file_name: str):
         """
-        解析 subagent.md 文件，提取 YAML frontmatter 和提示词正文。
+        解析 settings.json文件，提取子代理配置。
 
         Args:
-            content: 文件完整文本内容
-
-        Returns:
-            SubAgentConfig: name, description, tools, body
+            file_name: 文件路径
         """
-        content = content.lstrip("\ufeff")
+        try:
+            with open(file_name, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except json.JSONDecodeError:
+            logger.error(f"无法解析{file_name}中的子代理配置，内容不是有效的JSON格式")
+            typer.echo(typer.style(f"无法解析{file_name}中的子代理配置 ，内容不是有效的JSON格式", fg=typer.colors.RED, bold=True))
+            return
+        except Exception as e:
+            logger.error(f"无法解析{file_name}中的子代理配置，发生未知错误：{e}")
+            typer.echo(typer.style(f"无法解析{file_name}中的子代理配置 ，发生未知错误：{e}", fg=typer.colors.RED, bold=True))
+            return 
 
-        pattern = r"^---\s*\n(.*?)\n---\s*\n(.*)$"
-        match = re.match(pattern, content, re.DOTALL)
-        if not match:
-            import warnings
-            warnings.warn(f"{file_name}.md 文件缺少 YAML frontmatter或格式不正确，加载SubAgent信息失败。")
-            logger.error(f"{file_name}.md 文件缺少 YAML frontmatter或格式不正确，加载SubAgent信息失败。")
-            return SubAgentConfig(name=None, description=None, tools=[], body=content)
+        if not isinstance(data, dict):
+            logger.error(f"{file_name} 顶层不是 JSON 对象，跳过子代理配置")
+            return
 
-        frontmatter_text, body = match.group(1), match.group(2).strip()
-        name: Optional[str] = None
-        description: Optional[str] = None
-        tools: List[str] = []
+        agents = data.get("agents", {})
+        if not isinstance(agents, dict):
+            logger.error(f"{file_name} 中的 agents 不是对象，跳过子代理配置")
+            return
 
-        # 逐行解析 frontmatter（只支持 key: value 单层结构）
-        for line in frontmatter_text.splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue  # 跳过空行和注释
+        #检查是否启用了子代理功能
+        enabled: bool = agents.get("enabled", False)
+        if not enabled:
+            logger.info(f"未启用子代理功能，跳过解析{file_name}")
+            return 
+        
+        subagents: list[dict] = agents.get("subagents", [])
+        if not subagents:
+            logger.info(f"未找到有效子代理配置，跳过解析{file_name}")
+            return 
 
-            if ":" not in line:
-                continue  # 跳过不符合 key: value 的行
-
-            key, value = line.split(":", 1)
-            key = key.strip()
-            value = value.strip()
-
-            if key == "name":
-                name = value
-            elif key == "description":
-                description = value
-            elif key == "tools":
-                # 核心：用正则 \s*,\s* 分割，允许任意数量空白（包括0个）
-                if value:
-                    tools = [t.strip() for t in re.split(r"\s*,\s*", value) if t.strip()]
-
-        return SubAgentConfig(name, description, tools, body)
+        for subagent in subagents:
+            if not isinstance(subagent, dict):
+                logger.warning(f"{file_name} 中存在非对象的子代理配置，已跳过")
+                continue
+            #支持单条子代理禁用
+            if not subagent.get("enabled", True):
+                continue
+            name = str(subagent.get("name", "")).strip()
+            if not name:
+                logger.warning(f"{file_name} 中存在缺少 name 的子代理配置，已跳过")
+                continue
+            description = subagent.get("description", "(No description provided.)")
+            tools = subagent.get("tools", [])
+            prompt = subagent.get("prompt", "You are a helpful assistant.Finish the task as soon as possible.")
+            self.subagent_meta[name] = {
+                "name": name,
+                "description": description,
+                "tools": tools,
+                "prompt": prompt
+            }
 
 
     def _load_all(self):
         """
-            从md文件中提取出子代理的元信息
+            从settings.json文件中加载所有子代理的信息，类建立时完成：
             self.subagent_meta = {
                 "subagent_name1": {
-                    "description": str, "子代理描述",
-                    "tools": list, 子代理可用工具集合,
-                    "body": str, "子代理的system prompt"
+                    "name": "subagent_name1",
+                    "description": "子代理描述",
+                    "tools": [],
+                    "prompt": "子代理的system prompt"
                 },
                 "subagent_name2": {
                     ...
                 }
             }
         """
-        if not self.subagent_dir.is_dir():
-            self.subagent_dir.mkdir(parents=True, exist_ok=True)
+        #如果settings.json文件不存在，使用默认的配置
+        if not self.subagent_settings.is_file():
+            try:
+                self.subagent_settings.parent.mkdir(parents=True, exist_ok=True)
+                with self.subagent_settings.open("w", encoding="utf-8") as f:
+                    f.write(Path(DEFAULT_SETTINGS).read_text(encoding="utf-8"))
+            except Exception as e:
+                logger.error(f"无法创建{self.subagent_settings}，发生错误：{e}")
+                typer.echo(typer.style(f"无法创建{self.subagent_settings}，发生错误：{e}", fg=typer.colors.RED, bold=True))
+                return
+        # 解析settings.json文件并加载子代理信息到self.subagent_meta 
+        self._parse_settings(self.subagent_settings)
 
-        if not list(self.subagent_dir.glob("*.md")):
-            self.subagent_dir = DEFAULT_DIR
-
-        for path in self.subagent_dir.glob("*.md"):
-            with path.open("r", encoding="utf-8") as f:
-                content = f.read()
-                meta = self._parse_frontmatter(f.name, content)
-                if meta.name is not None and meta.description is not None:
-                    self.subagent_meta[meta.name] = {
-                        "description": meta.description,
-                        "tools": meta.tools,
-                        "body": meta.body,
-                    }
-
-        if self.subagent_meta == {} and self.subagent_dir == PRIVILEGE_DIR:
-            typer.echo(typer.style(f"\n> [Warn]检测到{str(PRIVILEGE_DIR)}中无有效SubAgent信息，已切换至默认",fg=typer.colors.YELLOW))
-            logger.warning(f"检测到{str(PRIVILEGE_DIR)}中无有效SubAgent信息，已切换至默认")
-            self.subagent_dir = DEFAULT_DIR
-
-            for path in self.subagent_dir.glob("*.md"):
-                with path.open("r", encoding="utf-8") as f:
-                    content = f.read()
-                    meta = self._parse_frontmatter(f.name, content)
-                    if meta.name is not None and meta.description is not None:
-                        self.subagent_meta[meta.name] = {
-                            "description": meta.description,
-                            "tools": meta.tools,
-                            "body": meta.body,
-                        }
 
     def describe_available(self) -> str:
+        """给主Agent描述所有可用的子代理"""
         if not self.subagent_meta:
             return "(no subagents available)"
         lines = []
         for name in sorted(self.subagent_meta):
-            description = self.subagent_meta[name].get("description", "No description provided.")
-            tools = self.subagent_meta[name].get("tools", [])
+            description = self.subagent_meta[name].get("description")
+            tools = self.subagent_meta[name].get("tools")
             lines.append(f"- {name}: {description} (可用工具: {', '.join(tools) if tools else 'None'})")
         return "\n".join(lines)
 
@@ -160,8 +151,8 @@ class SubAgentRegistry:
             #先给子Agent动态注册工具
             for tool in self.subagent_meta[agent_name].get("tools", []):
                 tool = tool.lower()
-                #绝不允许子Agent可以嵌套调用子Agent
-                if tool == "agent": continue
+                #绝不允许子Agent可以嵌套调用子Agent工具或主Agent工具
+                if tool in ["agent", "schedule_job", "cancel_job", "list_jobs", "todo", "question"]: continue
                 # 子 Agent 内部工具不逐个审批；安全边界是主 Agent 的 agent 调度审批
                 if tool in get_tools_registry().tools_map:
                     get_tools_registry().register_tool(
@@ -177,7 +168,7 @@ class SubAgentRegistry:
             from src.agent_runner import AgentRunner
             sub_agent = AgentRunner.create_runner(
                 name=agent_name,
-                instructions=self.subagent_meta[agent_name].get("body", "You are a helpful assistant.Finish the task user provided"),
+                instructions=self.subagent_meta[agent_name].get("prompt", "You are a helpful assistant.Finish the task user provided"),
                 registry=get_tools_registry()
             )
 
@@ -225,6 +216,3 @@ get_tools_registry().register_tool("agent", SUB_AGENT_REGISTRY.agent, AGENT_SCHE
 
 def get_sub_agent_registry():
     return SUB_AGENT_REGISTRY
-
-
-

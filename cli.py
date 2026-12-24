@@ -26,6 +26,7 @@ from src.utils import console
 from src.utils.completion_input import completing_input
 from src.utils.interaction import TERMINAL_IO_LOCK
 from src.utils.cron_job_manager import get_cron_job_manager
+from src.utils.slash_commands import SLASH_COMMANDS
 
 CRON_JOB_MANAGER = get_cron_job_manager()
 _CRON_QUEUE_THREAD_STARTED = False
@@ -43,6 +44,88 @@ def _input_prompt() -> str:
     if AGENT_MODE.is_auto():
         return "[YOLO]> "
     return "> "
+
+
+def _shorten(text: object, limit: int = 120) -> str:
+    """把任意值压成单行短文本，避免命令输出被长 prompt/参数撑爆。"""
+    value = str(text).replace("\n", " ").strip()
+    if len(value) <= limit:
+        return value
+    return value[: limit - 3] + "..."
+
+
+def _tool_summary(description: str, limit: int = 100) -> str:
+    """从工具手册中提取第一行有效描述，跳过标题和 HITL 提示。"""
+    for raw_line in description.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", ">")):
+            continue
+        line = line.replace("**", "").replace("`", "").lstrip("- ").strip()
+        if line:
+            return _shorten(line, limit)
+    return ""
+
+
+def _print_cron_jobs() -> None:
+    """打印所有已计划的定时任务。"""
+    with CRON_JOB_MANAGER.cron_lock:
+        jobs = sorted(CRON_JOB_MANAGER.scheduled_jobs.values(), key=lambda job: job.id)
+    if not jobs:
+        typer.echo(typer.style("当前没有定时任务", fg=typer.colors.YELLOW))
+        return
+    typer.echo(typer.style(f"定时任务（{len(jobs)}）：", fg=typer.colors.CYAN, bold=True))
+    for job in jobs:
+        mode = "持久化" if job.durable else "一次性"
+        typer.echo(f"- {job.id}  [{job.cron}]  {mode}  {_shorten(job.prompt)}")
+    typer.echo()
+
+
+def _print_background_tasks() -> None:
+    """打印所有当前仍在运行的后台任务。"""
+    from src.utils.background_task_manager import get_background_task_manager
+
+    tasks = get_background_task_manager().list_running_tasks()
+    if not tasks:
+        typer.echo(typer.style("当前没有正在运行的后台任务", fg=typer.colors.YELLOW))
+        return
+    typer.echo(typer.style(f"后台任务（{len(tasks)}）：", fg=typer.colors.CYAN, bold=True))
+    for task in tasks:
+        args = _shorten(json.dumps(task["tool_args"], ensure_ascii=False), 100)
+        typer.echo(f"- {task['bg_id']}  {task['tool_name']}  {args}")
+    typer.echo()
+
+
+def _print_agent_tools() -> None:
+    """打印主 Agent 可调用的工具及简要描述。"""
+    from src.tools.tools_registry import get_tools_registry
+
+    registry = get_tools_registry()
+    tools, _ = registry.get_tools_for_agent("Brain_Agent")
+    if not tools:
+        typer.echo(typer.style("主 Agent 当前没有可用工具", fg=typer.colors.YELLOW))
+        return
+
+    rows = []
+    for _, schema in tools:
+        function = schema.get("function", {})
+        name = function.get("name", "unknown")
+        rows.append((name, function.get("description") or ""))
+
+    typer.echo(typer.style(f"主 Agent 可用工具（{len(rows)}）：", fg=typer.colors.CYAN, bold=True))
+    for name, description in sorted(rows):
+        hitl = " [HITL]" if registry.is_hitl_tool(name) else ""
+        summary = _tool_summary(description) or "(无描述)"
+        typer.echo(f"- {name}{hitl}: {summary}\n")
+    typer.echo()
+
+
+def _print_help() -> None:
+    """打印所有命令的用法。"""
+    typer.echo(typer.style("可用命令：", fg=typer.colors.CYAN, bold=True))
+    width = max(len(command) for command in SLASH_COMMANDS)
+    for command, description in SLASH_COMMANDS.items():
+        typer.echo(f"  {command:<{width}}  {description}")
+    typer.echo()
 
 
 def _stdin_pending() -> bool:
@@ -383,6 +466,22 @@ def _run_chat(session_id: str):
                 "已进入 YOLO 免审批模式（全部工具可用，所有工具调用不再人工审批，请谨慎使用），输入 /approvals 恢复审批",
                 fg=typer.colors.CYAN, bold=True,
             ))
+            continue
+
+        if cmd == "/cron":
+            _print_cron_jobs()
+            continue
+
+        if cmd == "/background":
+            _print_background_tasks()
+            continue
+
+        if cmd == "/tools":
+            _print_agent_tools()
+            continue
+
+        if cmd == "/help":
+            _print_help()
             continue
 
         if not text:

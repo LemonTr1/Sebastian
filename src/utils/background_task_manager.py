@@ -18,7 +18,7 @@ class BackgroundTaskManager:
                 bg_id = f"bg_{random.randint(0, 9999):04d}"
                 if bg_id not in self.background_tasks.keys():
                     break
-            self.background_tasks[bg_id] = {"tool_args": tool_args, "status": "running"}
+            self.background_tasks[bg_id] = {"tool_name": tool_name, "tool_args": tool_args, "status": "running"}
 
         def worker():
             func = TOOLS_REGISTRY.get_tool_func(tool_name)
@@ -36,7 +36,21 @@ class BackgroundTaskManager:
         thread.start()
         logger.info(f"后台任务 {bg_id} 启动，工具 {tool_name}，参数 {tool_args}")
         return bg_id
-        
+
+    def list_running_tasks(self) -> list[dict]:
+        """返回当前仍在运行的后台任务快照，供 CLI /background 使用。"""
+        with self.background_lock:
+            running = [
+                {
+                    "bg_id": bg_id,
+                    "tool_name": task.get("tool_name", "unknown"),
+                    "tool_args": dict(task.get("tool_args") or {}),
+                }
+                for bg_id, task in self.background_tasks.items()
+                if task.get("status") == "running"
+            ]
+        return sorted(running, key=lambda item: item["bg_id"])
+
     def collect_background_results(self) -> list[str]:
         """收集所有已经完成的后台任务结果，调用时机：每轮AgentLoop开始"""
         with self.background_lock:

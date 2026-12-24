@@ -17,7 +17,7 @@ Sebastian 是一个基于 LLM 的多 Agent 协作终端助手：主控 Agent 负
 - [Sebastian — 多 Agent 智能任务助手](#sebastian--多-agent-智能任务助手)
   - [目录](#目录)
   - [设计哲学](#设计哲学)
-    - [1. 声明式设计 —— 能力即文件](#1-声明式设计--能力即文件)
+    - [1. 声明式设计 —— 配置即能力](#1-声明式设计--配置即能力)
     - [2. 指挥与执行分离 —— 主控 Agent 不直接执行任务](#2-指挥与执行分离--主控-agent-不直接执行任务)
     - [3. 永不信任 LLM —— 模型输出须先通过安全检查](#3-永不信任-llm--模型输出须先通过安全检查)
     - [4. 隔离优于信任 —— 以边界保障安全](#4-隔离优于信任--以边界保障安全)
@@ -60,22 +60,22 @@ Sebastian 是一个基于 LLM 的多 Agent 协作终端助手：主控 Agent 负
 
 Sebastian 的每一项设计决策都对应一条明确的设计原则。理解这些原则，即把握了整个系统的设计脉络。
 
-### 1. 声明式设计 —— 能力即文件
+### 1. 声明式设计 —— 配置即能力
 
 **原则**：扩展系统能力不应以修改核心代码为前提。
 
-**实现**：子 Agent 与技能均以纯 Markdown 文件（`YAML frontmatter` + 正文）定义，存放于约定目录，系统启动时自动扫描注册：
+**实现**：子 Agent 定义集中在 `settings.json` 的 `agents.subagents` 中；首次启动会从 `src/settings.json` 复制到 `~/.sebastian/.settings.json`，之后以该文件为准。技能仍以 Markdown 文件定义：
 
-- 新增子 Agent → 在 `src/agents/subagents/`（或用户目录 `~/.sebastian/.agents/`）添加一份 `.md` 定义文件
+- 新增子 Agent → 在 `src/settings.json` 或 `~/.sebastian/.settings.json` 的 `agents.subagents` 中添加配置
 - 新增技能 → 在 `~/.sebastian/skills/<name>/SKILL.md` 添加一份定义文件
 
-无需修改任何代码，重启即生效。系统的可扩展性由文件系统约定（Convention over Configuration）保证，而非配置文件或插件 API。
+无需修改任何代码，重启即生效。系统的可扩展性由配置约定与文件系统约定（Convention over Configuration）保证，而非硬编码或插件 API。
 
 ### 2. 指挥与执行分离 —— 主控 Agent 不直接执行任务
 
 **原则**：一个 Agent 若同时承担指挥与执行职责，其上下文规模将难以控制。
 
-**实现**：Brain Agent（主控 Agent）仅负责意图解析与任务分派（triage）——理解用户意图、规划任务、调度子 Agent、汇总结果。四个子 Agent（CodeWriter / CodeReviewer / TestRunner / WebSearchAgent）各自维护独立的 LLM 上下文、专属工具集与系统提示词，任务完成后即被销毁。职责单一，提示词聚焦，上下文不受干扰。
+**实现**：Brain Agent（主控 Agent）仅负责意图解析与任务分派（triage）——理解用户意图、规划任务、调度子 Agent、汇总结果。五个子 Agent（CodeWriter / CodeReviewer / PlanAgent / TestRunner / WebSearchAgent）各自维护独立的 LLM 上下文、专属工具集与系统提示词，任务完成后即被销毁。职责单一，提示词聚焦，上下文不受干扰。
 
 ### 3. 永不信任 LLM —— 模型输出须先通过安全检查
 
@@ -156,14 +156,15 @@ LLM 输出 → [路径策略] 按 settings.json 的 deny_read / read_only 校验
 
 ### 多 Agent 协作
 
-Brain Agent 通过 `agent` 工具将子任务路由至专业化子 Agent；子 Agent 完成任务后被销毁，仅将最终结果返回给 Brain 进行自然语言汇总。子 Agent 定义采用纯 Markdown 格式（`YAML frontmatter` + 正文），支持用户自定义覆盖。
+Brain Agent 通过 `agent` 工具将子任务路由至专业化子 Agent；子 Agent 完成任务后被销毁，仅将最终结果返回给 Brain 进行自然语言汇总。子 Agent 定义集中在 `settings.json` 的 `agents.subagents` 中（首次启动复制到 `~/.sebastian/.settings.json`），支持用户级覆盖。
 
 | 系统默认子 Agent        | 工具集 | 职责 |
 |--------------------|--------|------|
-| **CodeWriter**     | read, ls, glob, write, edit, grep | 阅读并理解现有代码，生成新代码 |
-| **CodeReviewer**   | read, ls, glob, grep | 审查代码质量、风格与潜在问题 |
-| **TestRunner**     | read, ls, bash, grep, glob | 执行测试并汇报结果（禁止修改测试代码） |
-| **WebSearchAgent** | web_search, web_fetch | 网络搜索与网页内容提取 |
+| **code-writer**     | read, ls, glob, write, edit, grep | 阅读并理解现有代码，生成新代码 |
+| **code-reviewer**   | read, ls, glob, grep | 审查代码质量、风格与潜在问题 |
+| **plan-agent**      | read, ls, grep, glob, bash | 只读调研并产出可执行实施计划 |
+| **test-runner**     | read, ls, bash, grep, glob | 执行测试并汇报结果（禁止修改测试代码） |
+| **web-search-agent** | web_search, web_fetch | 网络搜索与网页内容提取 |
 
 ### 流式 Markdown 渲染
 
@@ -461,6 +462,10 @@ sebastian setup                 # API 配置向导（密钥掩码输入）
 | `/yolo` | 进入 YOLO 免审批模式（全部工具可用，不再人工审批） |
 | `/model` | 设置思考强度：关闭 / 中等（默认）/ 最高，仅当前会话生效 |
 | `/compact` | 手动触发上下文 LLM 摘要压缩 |
+| `/cron` | 列出所有定时任务 |
+| `/background` | 列出正在运行的后台任务 |
+| `/tools` | 列出主 Agent 可调用的工具及简要描述 |
+| `/help` | 列出所有命令的用法 |
 | `Ctrl+C` / `Ctrl+D` | 退出（不保存会话） |
 
 ### 思考强度
@@ -486,12 +491,7 @@ Sebastian/
 │   ├── agent_runner.py             # Agent核心引擎（对话循环/流式输出/HITL锁定/周期压缩）
 │   │
 │   ├── agents/
-│   │   ├── brain_agent.py          # Brain Agent 中央调度器（分派/任务规划/技能/子Agent/记忆）
-│   │   └── subagents/              # 子Agent定义（Markdown + YAML frontmatter）
-│   │       ├── code-writer.md      # 代码编写Agent（6工具）
-│   │       ├── code-reviewer.md    # 代码审查Agent（4工具）
-│   │       ├── test-runner.md      # 测试执行Agent（5工具）
-│   │       └── web-search-agent.md # 网络搜索Agent（2工具）
+│   │   └── brain_agent.py          # Brain Agent 中央调度器（分派/任务规划/技能/子Agent/记忆）
 │   │
 │   ├── tools/
 │   │   ├── tools_registry.py       # 工具注册中心（单例，按Agent分配，HITL标记）
@@ -554,8 +554,9 @@ Sebastian/
 
 ```
 ~/.sebastian/
+├── settings.json       # 用户配置（mcp/sandbox 等）
+├── .settings.json      # 子Agent配置（首次从 src/settings.json 复制）
 ├── skills/             # 技能文档（SKILL.md）
-├── .agents/            # 用户自定义子Agent（优先于内置）
 ├── .memory/            # MEMORY.md 索引 + 条目文件
 ├── session/            # 会话存档（JSONL，保留最近10个）
 ├── logs/               # 应用日志
