@@ -93,6 +93,24 @@ class TestCliCommandOutput(unittest.TestCase):
         for command in ("/cron", "/background", "/tools", "/help"):
             self.assertIn(command, out)
 
+    def test_run_pending_cron_jobs_only_when_pending(self):
+        class _Cron:
+            def __init__(self, pending):
+                self.pending = pending
+
+            def has_pending_jobs(self):
+                return self.pending
+
+        with mock.patch.object(cli, "CRON_JOB_MANAGER", _Cron(False)), \
+             mock.patch.object(cli, "run_agent") as run:
+            cli._run_pending_cron_jobs()
+            run.assert_not_called()
+
+        with mock.patch.object(cli, "CRON_JOB_MANAGER", _Cron(True)), \
+             mock.patch.object(cli, "run_agent") as run:
+            cli._run_pending_cron_jobs()
+            run.assert_called_once_with()
+
     def test_tool_summary_skips_headings_and_hitl_notice(self):
         text = "## Bash Tool\n\n> 此工具需要用户确认\n\n**Use Bash**"
         self.assertEqual(cli._tool_summary(text), "Use Bash")

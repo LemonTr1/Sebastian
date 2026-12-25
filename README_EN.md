@@ -297,7 +297,7 @@ Context overflow additionally triggers **reactive compaction** (the retry reques
 
 ### Scheduled Jobs
 
-`schedule_job` / `cancel_job` / `list_jobs` provide 5-field Unix cron scheduling (minute hour day month weekday, Sunday=0). Registration and cancellation require human approval; jobs can be persisted with `durable=true` to `~/.sebastian/.scheduled_jobs.json` and restored on the next start. A scheduler thread matches every second and enqueues fired jobs; the Brain wakes when idle to execute them. Ownership of `agent_lock` is centralized in `run_agent()`: an entire user turn or cron turn holds the lock, and `/plan`, `/approvals`, `/yolo`, `/compact`, `/quit` take the same lock, so the context and mode cannot be mutated concurrently. A cron wake temporarily runs in Build when the mode is Plan, then restores Plan; cancelling a job also removes an unconsumed trigger.
+`schedule_job` / `cancel_job` / `list_jobs` provide 5-field Unix cron scheduling (minute hour day month weekday, Sunday=0). Registration and cancellation require human approval; jobs can be persisted with `durable=true` to `~/.sebastian/.scheduled_jobs.json` and restored on the next start. A scheduler thread matches every second and enqueues fired jobs; pending jobs are processed only at REPL turn boundaries by the main thread, so they never compete with terminal input or HITL approval for stdin. Ownership of `agent_lock` is centralized in `run_agent()`: an entire user turn or cron turn holds the lock, and `/plan`, `/approvals`, `/yolo`, `/compact`, `/quit` take the same lock, so the context and mode cannot be mutated concurrently. A cron wake temporarily runs in Build when the mode is Plan, then restores Plan; cancelling a job also removes an unconsumed trigger.
 
 #### Under the Hood
 
@@ -306,7 +306,6 @@ Context overflow additionally triggers **reactive compaction** (the retry reques
    start_scheduler()
      → load_durable_jobs()        # .scheduled_jobs.json
      → Thread(cron_scheduler_loop, daemon=True)
-   Thread(cron_queue_processor_loop, daemon=True)
 
 2. Registration
    schedule_job(cron="*/2 * * * *", prompt="run date", durable=True)
@@ -317,7 +316,7 @@ Context overflow additionally triggers **reactive compaction** (the retry reques
 3. Trigger
    The scheduler checks every 1 second (not every 2 minutes)
      → cron_matches hits → cron_queue.append(job)
-   queue_processor_loop polls every 0.2 seconds
+   Next REPL turn boundary: _run_pending_cron_jobs()
      → run_agent() acquires agent_lock (waits while a user turn is busy)
      → run_stream(None) consumes the queue
      → injects <SYSTEM_REMINDER>定时任务触发：run date</SYSTEM_REMINDER>
@@ -325,7 +324,7 @@ Context overflow additionally triggers **reactive compaction** (the retry reques
        (Plan is temporarily switched to Build, but approval is not skipped; only YOLO is approval-free)
 
 4. Shutdown
-   Daemon threads exit with the process
+   The scheduler daemon thread exits with the process
    Durable jobs remain in .scheduled_jobs.json
    start_scheduler() restores them on the next startup
 ```
@@ -333,7 +332,7 @@ Context overflow additionally triggers **reactive compaction** (the retry reques
 Notes:
 
 - **Non-durable jobs run once**: they are removed from `scheduled_jobs` immediately after firing; only `durable=true` jobs keep repeating on their cron schedule.
-- **"Agent idle" does not mean "the user is not typing"**: when the user sits at the prompt, `agent_lock` is free, so cron runs immediately and may disturb the current input line.
+- **Turn-boundary execution only**: cron does not run while the user sits at the prompt; it waits until the next submission/Enter, so it cannot disturb the input line or HITL approval.
 - **Persistence timing**: durable jobs are written at registration; firing does not rewrite the file, since the job definition is unchanged.
 
 ### Slash Command Completion

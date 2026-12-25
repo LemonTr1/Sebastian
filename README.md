@@ -296,7 +296,7 @@ HITL 使用终端确认（`src/utils/interaction.py`）：
 
 ### 定时任务
 
-`schedule_job` / `cancel_job` / `list_jobs` 提供 Unix 五段 cron 调度（分钟 小时 日 月 星期，周日=0）。注册与取消需要人工审批；任务可选择 `durable=true` 持久化到 `~/.sebastian/.scheduled_jobs.json`，下次启动自动恢复。调度线程每秒匹配一次，命中后进入消费队列，由 Brain 在空闲时唤醒执行。`agent_lock` 的所有权统一在 `run_agent()`：整个用户轮次或 cron 轮次持锁执行，`/plan`、`/approvals`、`/yolo`、`/compact`、`/quit` 也持同一把锁，因此上下文和模式不会被并发修改。cron 在 Plan 下临时切 Build，执行完恢复 Plan；取消任务时也会移除尚未消费的触发。
+`schedule_job` / `cancel_job` / `list_jobs` 提供 Unix 五段 cron 调度（分钟 小时 日 月 星期，周日=0）。注册与取消需要人工审批；任务可选择 `durable=true` 持久化到 `~/.sebastian/.scheduled_jobs.json`，下次启动自动恢复。调度线程每秒匹配一次，命中后进入消费队列；待执行任务只在 REPL 轮次边界由主线程处理，避免与终端输入/审批抢 stdin。`agent_lock` 的所有权统一在 `run_agent()`：整个用户轮次或 cron 轮次持锁执行，`/plan`、`/approvals`、`/yolo`、`/compact`、`/quit` 也持同一把锁，因此上下文和模式不会被并发修改。cron 在 Plan 下临时切 Build，执行完恢复 Plan；取消任务时也会移除尚未消费的触发。
 
 #### 底层运行机制
 
@@ -305,7 +305,6 @@ HITL 使用终端确认（`src/utils/interaction.py`）：
    start_scheduler()
      → load_durable_jobs()        # .scheduled_jobs.json
      → Thread(cron_scheduler_loop, daemon=True)
-   Thread(cron_queue_processor_loop, daemon=True)
 
 2. 注册
    schedule_job(cron="*/2 * * * *", prompt="run date", durable=True)
@@ -316,7 +315,7 @@ HITL 使用终端确认（`src/utils/interaction.py`）：
 3. 触发
    调度线程每 1 秒检查一次（不是每 2 分钟检查一次）
      → cron_matches 命中 → cron_queue.append(job)
-   queue_processor_loop 每 0.2 秒轮询
+   REPL 下一轮边界 _run_pending_cron_jobs()
      → run_agent() 抢 agent_lock（用户轮次忙时等待）
      → run_stream(None) 消费队列
      → 注入 <SYSTEM_REMINDER>定时任务触发：run date</SYSTEM_REMINDER>
@@ -324,7 +323,7 @@ HITL 使用终端确认（`src/utils/interaction.py`）：
        （Plan 下会临时切 Build，但不会跳过审批；YOLO 才免审批）
 
 4. 关闭
-   daemon 线程随进程退出
+   scheduler daemon 线程随进程退出
    durable 任务还在 .scheduled_jobs.json
    下次启动 start_scheduler() 恢复
 ```
@@ -332,7 +331,7 @@ HITL 使用终端确认（`src/utils/interaction.py`）：
 补充：
 
 - **非 durable 任务只执行一次**：调度命中后立即从 `scheduled_jobs` 移除；只有 `durable=true` 的任务会持续按 cron 重复。
-- **“Agent 空闲”不等于“用户没在输入”**：用户停在输入行时 `agent_lock` 是空闲的，cron 会立即运行并在终端输出，可能打断当前输入行。
+- **只在 REPL 轮次边界执行**：用户停在输入行时不会运行 cron，任务会等到下一次提交/回车后再执行，避免冲散输入和 HITL 审批。
 - **更新时机**：durable 任务在注册时写盘；执行命中本身不再重复写盘，任务定义保持不变。
 
 ### 斜杠命令补全

@@ -1,6 +1,5 @@
 """CLI命令行入口"""
 import os
-import threading
 
 os.environ['http_proxy'] = ''
 os.environ['https_proxy'] = ''
@@ -29,7 +28,6 @@ from src.utils.cron_job_manager import get_cron_job_manager
 from src.utils.slash_commands import SLASH_COMMANDS
 
 CRON_JOB_MANAGER = get_cron_job_manager()
-_CRON_QUEUE_THREAD_STARTED = False
 logger = get_log()
 
 
@@ -356,15 +354,12 @@ def _run_chat(session_id: str):
 
     get_session_id_container().set_session_id(session_id)
 
-    #启动 cron 调度线程与队列消费线程
-    global _CRON_QUEUE_THREAD_STARTED
+    #启动 cron 调度线程；待执行任务只在 REPL 轮次边界处理，避免打断终端输入
     CRON_JOB_MANAGER.start_scheduler()
-    if not _CRON_QUEUE_THREAD_STARTED:
-        _CRON_QUEUE_THREAD_STARTED = True
-        threading.Thread(target=cron_queue_processor_loop, daemon=True).start()
     typer.echo()
 
     while True:
+        _run_pending_cron_jobs()
         try:
             question = read_user_message(_input_prompt())
         except (EOFError, KeyboardInterrupt):
@@ -491,16 +486,14 @@ def _run_chat(session_id: str):
         typer.echo(_divider())
         run_agent(question)
 
-def cron_queue_processor_loop():
-    """守护线程：队列有任务时唤醒 Brain；互斥由 run_agent 的 agent_lock 保证"""
-    while True:
-        time.sleep(0.2)
-        if not CRON_JOB_MANAGER.has_pending_jobs():
-            continue
-        try:
-            run_agent()
-        except Exception as e:
-            logger.error(f"守护线程处理定时任务队列时出错: {str(e)}")
+def _run_pending_cron_jobs():
+    """在 REPL 轮次边界执行已触发的 cron 任务，避免与终端输入/审批抢 stdin。"""
+    if not CRON_JOB_MANAGER.has_pending_jobs():
+        return
+    try:
+        run_agent()
+    except Exception as e:
+        logger.error(f"处理定时任务队列时出错: {str(e)}")
 
 
 def _prompt_api_key_with_prefix(prompt: str, prefix_len: int = 3) -> str:
