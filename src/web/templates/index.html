@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Sebastian{% endblock %}
+{% block content %}
+  <section class="card">
+    <h1>Sebastian Web</h1>
+    <p class="muted">已登录：{{ admin.username }}</p>
+    <p class="muted">认证已完成，会话列表与聊天页下一步接入。</p>
+
+    <p><a href="/change-password">修改密码</a></p>
+
+    <form method="post" action="/logout">
+      <button type="submit">退出登录</button>
+    </form>
+  </section>
+{% endblock %}

@@ -109,6 +109,22 @@ class AgentRunner:
         self.hit_turn_limit = False
         #供应商未返回 tool_call id 时补一个唯一 id，保证 assistant/tool 消息契约
         self._tool_call_seq = 0
+        #上下文变化后的检查点回调（CLI 用于崩溃前落盘会话，异常不影响 AgentLoop）
+        self.on_context_change: Callable[[], None] | None = None
+
+    def set_context_listener(self, listener: Callable[[], None] | None) -> None:
+        """注册上下文检查点回调；传 None 取消。"""
+        self.on_context_change = listener
+
+    def _notify_context_change(self) -> None:
+        """通知监听者上下文已变化；保存失败只记日志，不打断 AgentLoop。"""
+        listener = self.on_context_change
+        if listener is None:
+            return
+        try:
+            listener()
+        except Exception as e:
+            logger.error(f"{self.name} 上下文检查点失败：{e}")
 
     def _resolve_instructions(self) -> str:
         if callable(self.instructions):
@@ -446,6 +462,9 @@ class AgentRunner:
         if task is not None:
             self.context.append({"role": "user", "content": task})
 
+        #用户输入已进入上下文：立即落检查点，避免这一轮开头就被中断丢失
+        self._notify_context_change()
+
         #Plan 模式对 Brain 施加工具白名单
         active_map = self._active_tool_map()
         tool_schemas = (
@@ -621,6 +640,8 @@ class AgentRunner:
             for tc in assistant_msg.get("tool_calls") or []:
                 tc.pop("index", None)
             self.context.append(assistant_msg)
+            #助手消息已定型：落检查点，此时可能还没有 tool 响应，恢复时会自动补齐
+            self._notify_context_change()
 
             #收尾轮若模型同时给了文字和 tool_calls，文字可能还没流式输出
             if final_turn and tool_calls_list and collected_content:
@@ -650,6 +671,7 @@ class AgentRunner:
                         "tool_call_id": tc["id"],
                         "content": "已达到最大对话轮次，此工具调用被跳过。",
                     })
+                self._notify_context_change()
                 self.last_reply = collected_content or TURN_LIMIT_FALLBACK
                 if not collected_content:
                     typer.echo(typer.style(self.last_reply, fg=typer.colors.YELLOW))
@@ -658,6 +680,8 @@ class AgentRunner:
                 return
 
             used_todo = self._process_tool_calls(tool_calls_list, active_map)
+            #工具结果已批量进入上下文：落检查点，避免长任务被杀后丢失执行结果
+            self._notify_context_change()
             if used_todo:
                 #打印在终端给用户看
                 todo().render()

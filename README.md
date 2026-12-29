@@ -465,7 +465,9 @@ sebastian setup                 # API 配置向导（密钥掩码输入）
 | `/background` | 列出正在运行的后台任务 |
 | `/tools` | 列出主 Agent 可调用的工具及简要描述 |
 | `/help` | 列出所有命令的用法 |
-| `Ctrl+C` / `Ctrl+D` | 退出（不保存会话） |
+| `Ctrl+C` / `Ctrl+D` | 中断当前操作并保存会话退出 |
+
+会话会在每轮 AgentLoop 的关键节点自动落盘（用户消息、助手回复、工具结果写入后），`Ctrl+C`、`Ctrl+D`、`SIGTERM`、`SIGHUP` 也会先保存再退出；`kill -9` 无法捕获，最多丢失最后一条尚未落盘的消息。恢复会话时若发现 `tool_calls` 缺少对应的 `tool` 响应，会自动补一条“中断”占位结果，保证 OpenAI 消息契约。
 
 ### 思考强度
 

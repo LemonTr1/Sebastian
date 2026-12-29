@@ -6,6 +6,7 @@ os.environ['https_proxy'] = ''
 os.environ['all_proxy'] = ''
 
 import select
+import signal
 import sys
 
 from dotenv import load_dotenv, set_key
@@ -182,13 +183,28 @@ def restore_context(session_id: str) -> str | None:
     #如果存在保存过的历史会话文件
     if session_file.is_file():
         try:
+            context = []
             with session_file.open("r", encoding="utf-8") as f:
-                context = [json.loads(line) for line in f if line.strip()]
+                for line_number, line in enumerate(f, 1):
+                    if not line.strip():
+                        continue
+                    try:
+                        context.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        #进程被强杀时可能留下半行 JSON，跳过即可，不影响前面的消息
+                        logger.warning(f"跳过无法解析的会话行 {session_file}:{line_number}")
+
+            repaired = _repair_tool_call_contract(context)
+            if repaired != context:
+                #补齐悬空 tool_call 后立刻写回，保证磁盘文件本身符合 OpenAI 契约
+                context = repaired
+                try:
+                    _write_session_file(context, session_id)
+                except Exception as e:
+                    logger.error(f"修复会话文件失败 {session_file}：{e}")
+
             brain_agent.set_context(context)
             typer.echo(typer.style(f"已恢复会话：{session_id}", fg=typer.colors.WHITE, bold=True))
-        except json.JSONDecodeError as e:
-            logger.error(f"错误：无法解析会话文件 {session_file}：{e}")
-            typer.echo(typer.style(f"错误：无法解析会话文件 {session_file}：{e}", fg=typer.colors.RED, bold=True))
         except Exception as e:
             logger.error(f"恢复会话失败：{e}")
             typer.echo(typer.style(f"恢复会话失败：{e}", fg=typer.colors.RED, bold=True))
@@ -211,17 +227,100 @@ def clear_session(keep: int = 10):
                 logger.error(f"删除旧会话文件失败 {old_file}：{e}")
                 typer.echo(typer.style(f"删除旧会话文件失败 {old_file}：{e}", fg=typer.colors.RED, bold=True))
 
+INTERRUPTED_TOOL_RESULT = (
+    "[会话中断] 进程在该工具执行完成前被终止，未获得结果。"
+    "请勿假设该调用成功，需要时重新调用。"
+)
+
+
+def _repair_tool_call_contract(context: list) -> list:
+    """修复 OpenAI 消息契约：每个 tool_call 都必须有对应的 tool 响应。
+
+    - assistant.tool_calls 后缺失的响应，按顺序补一条“中断”占位结果；
+    - 找不到对应调用（或调用已配对）的孤立 tool 消息直接丢弃。
+    返回新列表，不修改入参（缺失的 tool_call id 会就地补齐）。
+    """
+    repaired: list = []
+    pending: list[str] = []
+    seq = 0
+
+    def flush_pending() -> None:
+        nonlocal pending
+        for call_id in pending:
+            repaired.append({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": INTERRUPTED_TOOL_RESULT,
+            })
+        pending = []
+
+    for message in context:
+        role = message.get("role")
+
+        if role == "tool":
+            call_id = message.get("tool_call_id")
+            if call_id and call_id in pending:
+                pending.remove(call_id)
+                repaired.append(message)
+            else:
+                logger.warning(f"会话修复：丢弃孤立 tool 消息 {call_id}")
+            continue
+
+        flush_pending()
+
+        if role == "assistant":
+            for call in message.get("tool_calls") or []:
+                if not call.get("id"):
+                    seq += 1
+                    call["id"] = f"call_restore_{seq}"
+            pending = [
+                call["id"]
+                for call in message.get("tool_calls") or []
+                if call.get("id")
+            ]
+
+        repaired.append(message)
+
+    flush_pending()
+    return repaired
+
+
+def _write_session_file(context: list, session_id: str):
+    """原子写会话文件：先写临时文件再替换，进程被杀也不会留下半截 JSONL。"""
+    session_file = AGENT_SESSION_DIR / f"{session_id}.jsonl"
+    temp_file = session_file.with_name(
+        f".{session_file.name}.{os.getpid()}.{time.time_ns()}.tmp"
+    )
+
+    try:
+        #清空覆写（图片 base64 不落盘，替换为文本标记）
+        with temp_file.open("w", encoding="utf-8") as f:
+            for message in context:
+                if message["role"] == "system":
+                    continue
+                f.write(json.dumps(message_without_images(message), ensure_ascii=False) + "\n")
+        os.replace(temp_file, session_file)
+    finally:
+        if temp_file.exists():
+            try:
+                temp_file.unlink()
+            except OSError:
+                pass
+
+
+def _checkpoint_session(context: list, session_id: str):
+    """静默检查点：只落盘，不打印、不清理旧会话，供 AgentLoop 高频调用。"""
+    try:
+        _write_session_file(context, session_id)
+    except Exception as e:
+        logger.error(f"会话检查点保存失败：{e}")
+
 #保存会话
 def save_session(context: list, session_id: str):
     session_file = AGENT_SESSION_DIR / f"{session_id}.jsonl"
 
     try:
-        #清空覆写（图片 base64 不落盘，替换为文本标记）
-        with session_file.open("w", encoding="utf-8") as f:
-            for message in context:
-                if message["role"] == "system":
-                    continue
-                f.write(json.dumps(message_without_images(message), ensure_ascii=False) + "\n")
+        _write_session_file(context, session_id)
 
         typer.echo(typer.style(f"会话已保存，使用：sebastian -s {session_id} 即可恢复会话", fg=typer.colors.WHITE, bold=True))
     except PermissionError:
@@ -354,15 +453,42 @@ def _run_chat(session_id: str):
 
     get_session_id_container().set_session_id(session_id)
 
+    #崩溃检查点：AgentLoop 每次追加消息后静默落盘，强杀最多丢最后一条消息
+    def _checkpoint() -> None:
+        _checkpoint_session(brain_agent.get_context(), session_id)
+
+    brain_agent.set_context_listener(_checkpoint)
+
+    def _save_and_exit() -> None:
+        #补齐悬空 tool_call，保证保存下来的文件符合 OpenAI 消息契约
+        context = _repair_tool_call_contract(brain_agent.get_context())
+        brain_agent.set_context(context)
+        save_session(context, session_id)
+
+    def _handle_terminate(_signum, _frame) -> None:
+        _save_and_exit()
+        typer.echo(typer.style("\n收到终止信号，会话已保存", fg=typer.colors.YELLOW, bold=True))
+        raise SystemExit(0)
+
+    #SIGKILL 无法捕获，只能依赖上面的检查点；SIGTERM/SIGHUP 走优雅保存
+    for _signal_name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, _signal_name):
+            signal.signal(getattr(signal, _signal_name), _handle_terminate)
+
     #启动 cron 调度线程；待执行任务只在 REPL 轮次边界处理，避免打断终端输入
     CRON_JOB_MANAGER.start_scheduler()
     typer.echo()
 
     while True:
-        _run_pending_cron_jobs()
+        try:
+            _run_pending_cron_jobs()
+        except KeyboardInterrupt:
+            _save_and_exit()
+            raise typer.Exit(code=0)
         try:
             question = read_user_message(_input_prompt())
         except (EOFError, KeyboardInterrupt):
+            _save_and_exit()
             typer.echo(typer.style("\nBye", fg=typer.colors.BLUE, bold=True))
             raise typer.Exit(code=0)
 
@@ -372,8 +498,7 @@ def _run_chat(session_id: str):
         if cmd in ("/quit", "/exit"):
             typer.echo(typer.style("Bye", fg=typer.colors.BLUE, bold=True))
             with CRON_JOB_MANAGER.agent_lock:
-                session = brain_agent.get_context()
-                save_session(session, session_id)
+                _save_and_exit()
             logger.info(f"{uname} 已成功保存会话并登出系统")
             raise typer.Exit(code=0)
 
@@ -484,7 +609,13 @@ def _run_chat(session_id: str):
 
         # 提交后补一条分割线，然后同步执行本轮（执行期间不读输入，HITL 可直接 input()）
         typer.echo(_divider())
-        run_agent(question)
+        try:
+            run_agent(question)
+        except KeyboardInterrupt:
+            #AgentLoop 中途 Ctrl+C：先落盘再退出，避免整轮对话丢失
+            _save_and_exit()
+            typer.echo(typer.style("\n已中断，会话已保存", fg=typer.colors.YELLOW, bold=True))
+            raise typer.Exit(code=0)
 
 def _run_pending_cron_jobs():
     """在 REPL 轮次边界执行已触发的 cron 任务，避免与终端输入/审批抢 stdin。"""
@@ -566,6 +697,16 @@ def setup():
 
     typer.echo("\n配置保存成功")
     typer.echo("思考强度默认中等；进入会话后用 /model 调整，setup 不设置思考强度。")
+
+@app.command()
+def daemon(
+    host: str = typer.Option("127.0.0.1", "--host", help="监听地址"),
+    port: int = typer.Option(8000, "--port", help="监听端口"),
+):
+    """以 Web 模式前台启动（Ctrl+C 退出）。"""
+    from src.web.daemon import run_web
+
+    run_web(host=host, port=port)
 
 
 if __name__ == "__main__":

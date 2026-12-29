@@ -465,7 +465,9 @@ sebastian setup                 # API configuration wizard (masked key input)
 | `/background` | List currently running background tasks |
 | `/tools` | List tools available to the main Agent with brief descriptions |
 | `/help` | Show usage for all commands |
-| `Ctrl+C` / `Ctrl+D` | Exit without saving |
+| `Ctrl+C` / `Ctrl+D` | Abort current operation, save session, and exit |
+
+The session is checkpointed at key AgentLoop boundaries (after the user message, assistant reply, and each batch of tool results). `Ctrl+C`, `Ctrl+D`, `SIGTERM`, and `SIGHUP` save before exiting; `kill -9` cannot be caught, so at most the last unsaved message is lost. On restore, any `tool_calls` missing their matching `tool` response are filled with an "interrupted" placeholder result to keep the OpenAI message contract valid.
 
 ### Thinking Effort
 
