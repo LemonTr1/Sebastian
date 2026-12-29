@@ -95,9 +95,10 @@
     }
     .actions { display: flex; justify-content: space-between; align-items: center; margin-top: 16px; }
   </style>
+  {% block head %}{% endblock %}
 </head>
 <body>
-  <main class="page">
+  <main class="{% block page_class %}page{% endblock %}">
     {% block content %}{% endblock %}
   </main>
 </body>

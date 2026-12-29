@@ -138,4 +138,55 @@ class SQLManager:
         with Session(self.engine) as db_session:
             return db_session.exec(select(Admin).where(Admin.username == username)).first()
 
+    def list_sessions(self) -> list[Sessions]:
+        """按最后活跃时间倒序列出会话索引"""
+        with Session(self.engine) as db_session:
+            return list(
+                db_session.exec(select(Sessions).order_by(Sessions.updated_at.desc())).all()
+            )
+
+    def sync_sessions(self, records: list[tuple[str, str, datetime]]):
+        """用目录扫描结果对齐 sessions 索引表：新增、更新、删除失效行"""
+        with Session(self.engine) as db_session:
+            existing = {s.session_id: s for s in db_session.exec(select(Sessions)).all()}
+            seen = set()
+            for session_id, title, updated_at in records:
+                seen.add(session_id)
+                record = existing.get(session_id)
+                if record is None:
+                    db_session.add(
+                        Sessions(session_id=session_id, title=title, updated_at=updated_at)
+                    )
+                else:
+                    # 默认标题由首条用户消息补全；手动重命名过的标题保持不变
+                    if record.title in ("", "新会话"):
+                        record.title = title
+                    record.updated_at = updated_at
+                    db_session.add(record)
+            for session_id, record in existing.items():
+                if session_id not in seen:
+                    db_session.delete(record)
+            db_session.commit()
+
+    def rename_session(self, session_id: str, title: str) -> bool:
+        """修改会话索引标题；会话不存在返回 False"""
+        with Session(self.engine) as db_session:
+            record = db_session.get(Sessions, session_id)
+            if record is None:
+                return False
+            record.title = title
+            db_session.add(record)
+            db_session.commit()
+            return True
+
+    def delete_session(self, session_id: str) -> bool:
+        """删除会话索引行；不存在返回 False"""
+        with Session(self.engine) as db_session:
+            record = db_session.get(Sessions, session_id)
+            if record is None:
+                return False
+            db_session.delete(record)
+            db_session.commit()
+            return True
+
 SQL_MANAGER = SQLManager()

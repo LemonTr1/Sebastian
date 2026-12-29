@@ -18,7 +18,7 @@ from src.utils import console
 from src.utils.memory_system import MEMORY_SYSTEM
 from src.utils.agent_mode import AGENT_MODE
 from src.utils.agent_context import CURRENT_AGENT
-from src.utils.exceptions import CompactException, SubAgentRuntimeException
+from src.utils.exceptions import AgentCancelled, CompactException, SubAgentRuntimeException
 from src.utils.thinking import build_thinking_kwargs, detect_provider
 from src.utils.thinking_state import THINKING_STATE
 from src.utils.cron_job_manager import get_cron_job_manager
@@ -216,13 +216,27 @@ class AgentRunner:
         return self.tool_map
 
     #执行工具函数
-    def _process_tool_calls(self, tool_calls: list, tool_map: dict | None = None) -> bool:
+    def _process_tool_calls(
+        self,
+        tool_calls: list,
+        tool_map: dict | None = None,
+        cancel_check=None,
+    ) -> bool:
         aborted = False
         used_todo = False
         active_map = tool_map if tool_map is not None else self.tool_map
 
         new_messages = []
         for tc in tool_calls:
+            # 用户中断：剩余工具调用按跳过处理，保证 assistant/tool 消息契约完整
+            if cancel_check is not None and cancel_check():
+                err = json.dumps(
+                    {"error": "任务已被用户中断，此调用已跳过"},
+                    ensure_ascii=False,
+                )
+                new_messages.append({"role": "tool", "tool_call_id": tc["id"], "content": err})
+                continue
+
             #OpenAI API契约规定：tool_calls数组有多少项，后面就必须用同样的role: tool消息回应，就是必须要告诉LLM结果是什么
             if aborted:
                 err = json.dumps(
@@ -444,12 +458,23 @@ class AgentRunner:
             self._process_tool_calls(tool_calls)
 
     #流式输出，给brain_agent用的
-    def run_stream(self, task: str | None = None, on_token=None, max_turns: int = 50, on_reasoning=None) -> None:
+    def run_stream(
+        self,
+        task: str | None = None,
+        on_token=None,
+        max_turns: int = 50,
+        on_reasoning=None,
+        cancel_check=None,
+    ) -> None:
         self.last_reply = ""
         self.hit_turn_limit = False
         #整个 AgentLoop 复用一次快照，避免运行中途切档
         thinking_level = THINKING_STATE.snapshot()
         self._ensure_system_prompt()
+
+        def _check_cancel():
+            if cancel_check is not None and cancel_check():
+                raise AgentCancelled("任务已被用户中断")
 
         # 仅 cron 唤醒（task 为 None）消费队列；用户轮次不抢定时任务
         fired_jobs = CRON_JOB_MANAGER.consume_cron_queue() if task is None else []
@@ -477,6 +502,7 @@ class AgentRunner:
         final_prompt_index = None
         #AgentLoop
         while True:
+            _check_cancel()
             turn += 1
             #最后一轮保留给收尾总结：不给工具，强制模型输出文字
             final_turn = turn >= max_turns
@@ -518,6 +544,7 @@ class AgentRunner:
             use_stream_options = True
             thinking_stripped = False
             while True:
+                _check_cancel()
                 if retries >= 5:
                     break
                 create_kwargs = dict(kwargs, stream=True)
@@ -563,6 +590,7 @@ class AgentRunner:
                     # 如果是其他错误如API响应失败
                     else:
                         logger.error(f"{self.name}发生错误：{str(e)}")
+                        _check_cancel()
                         delay = min(3, 2 ** retries)
                         time.sleep(random.uniform(0, delay))
                     retries += 1
@@ -581,6 +609,14 @@ class AgentRunner:
             has_tool_calls = False
 
             for chunk in stream:
+                if cancel_check is not None and cancel_check():
+                    close = getattr(stream, "close", None)
+                    if callable(close):
+                        try:
+                            close()
+                        except Exception:
+                            pass
+                    raise AgentCancelled("任务已被用户中断")
                 # usage-only 终止块（choices 为空，仅携带 usage）——先处理，避免索引越界
                 if getattr(chunk, "usage", None):
                     with self.post_completion_lock:
@@ -679,9 +715,10 @@ class AgentRunner:
                     del self.context[final_prompt_index]
                 return
 
-            used_todo = self._process_tool_calls(tool_calls_list, active_map)
+            used_todo = self._process_tool_calls(tool_calls_list, active_map, cancel_check)
             #工具结果已批量进入上下文：落检查点，避免长任务被杀后丢失执行结果
             self._notify_context_change()
+            _check_cancel()
             if used_todo:
                 #打印在终端给用户看
                 todo().render()

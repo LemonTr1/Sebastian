@@ -1,6 +1,6 @@
 """登录会话与认证依赖：状态存服务端，Cookie 只放随机 token。"""
 from datetime import timedelta
-from fastapi import Cookie
+from fastapi import Cookie, Depends, HTTPException
 from src.web.database.sql_manager import Admin, SQL_MANAGER
 
 SESSION_COOKIE = "session"
@@ -29,3 +29,12 @@ def get_admin_by_token(
         return None
 
     return SQL_MANAGER.get_admin_by_token(token)
+
+
+def require_admin(admin: Admin | None = Depends(get_admin_by_token)) -> Admin:
+    """JSON 接口用：未登录 401，未完成首次改密 403。"""
+    if admin is None:
+        raise HTTPException(status_code=401, detail="未登录")
+    if admin.must_change_passwd:
+        raise HTTPException(status_code=403, detail="请先修改密码")
+    return admin

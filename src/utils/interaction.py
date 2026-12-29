@@ -19,6 +19,23 @@ TERMINAL_IO_LOCK = threading.Lock()
 MAX_DISPLAY_CHARS = 2000
 DEFAULT_TIMEOUT = 300
 
+# Web 模式：在运行线程内绑定交互处理器，terminal_* 自动委托给处理器
+_INTERACTION_HANDLER = threading.local()
+
+
+def set_interaction_handler(handler) -> None:
+    """绑定当前线程的交互处理器（Web 模式使用）"""
+    _INTERACTION_HANDLER.handler = handler
+
+
+def clear_interaction_handler() -> None:
+    """解除当前线程的交互处理器"""
+    _INTERACTION_HANDLER.handler = None
+
+
+def _current_interaction_handler():
+    return getattr(_INTERACTION_HANDLER, "handler", None)
+
 
 def terminal_ok() -> bool:
     """是否具备可交互终端（审批/提问可安全读取 stdin）。"""
@@ -143,7 +160,11 @@ def terminal_confirm(
     timeout: float | None = DEFAULT_TIMEOUT,
     agent_name: str | None = None,
 ) -> bool:
-    """终端版审批。空输入/EOF/非交互终端/超时均默认拒绝。"""
+    """终端版审批（Web 模式下委托给线程绑定的处理器）。空输入/EOF/非交互终端/超时均默认拒绝。"""
+    handler = _current_interaction_handler()
+    if handler is not None:
+        return handler.approve(tool_name, tool_args or {}, timeout=timeout, agent_name=agent_name)
+
     if not terminal_ok():
         return False
 
@@ -187,8 +208,11 @@ def _question_result(status: str, error: str | None = None) -> dict:
 
 
 def terminal_question(question: str, options: list | None = None, timeout: float | None = DEFAULT_TIMEOUT) -> dict:
-    """终端版提问：可输入选项编号或自由文本，超时默认拒绝。"""
+    """终端版提问（Web 模式下委托给线程绑定的处理器）：可输入选项编号或自由文本，超时默认拒绝。"""
     options = list(options or [])
+    handler = _current_interaction_handler()
+    if handler is not None:
+        return handler.question(question, options, timeout)
 
     if not terminal_ok():
         return _question_result("unavailable", "当前环境不是交互终端")
