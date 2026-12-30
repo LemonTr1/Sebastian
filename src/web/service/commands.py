@@ -173,7 +173,7 @@ def _cmd_compact(session_id: str | None):
         return _fail(500, f"压缩失败：{exc}")
     save_web_session_messages(session_id, compacted)
     sync_web_sessions()
-    return _ok("已压缩历史对话")
+    return _ok("上下文已压缩")
 
 
 def _switch_mode(mode: str, text: str):

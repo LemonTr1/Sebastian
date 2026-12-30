@@ -345,6 +345,7 @@
       padding: 0 18px;
     }
     .send-btn:disabled { opacity: 0.5; cursor: default; }
+    .composer input[type="text"]:disabled { opacity: 0.5; cursor: default; }
     .send-btn.stop-state {
       width: 36px;
       padding: 0;
@@ -464,6 +465,7 @@
     let activeSessionId = null;
     let pendingFiles = [];
     let running = false;
+    let compacting = false;
     let currentRunId = null;
     let cancelling = false;
     let displayedCount = 0;
@@ -492,6 +494,17 @@
         sendBtn.textContent = '';
         sendBtn.title = '中断当前任务';
       } else {
+        sendBtn.classList.remove('stop-state');
+        sendBtn.textContent = '发送';
+        sendBtn.title = '';
+      }
+    }
+
+    function setCompactingUI(isCompacting) {
+      compacting = isCompacting;
+      sendBtn.disabled = isCompacting;
+      promptInput.disabled = isCompacting;
+      if (isCompacting) {
         sendBtn.classList.remove('stop-state');
         sendBtn.textContent = '发送';
         sendBtn.title = '';
@@ -744,6 +757,7 @@
       el.className = 'msg system';
       el.textContent = text;
       appendMessageEl(el);
+      return el;
     }
 
     function appendCommandOutput(text) {
@@ -1447,6 +1461,14 @@
     }
 
     async function runCommand(commandText) {
+      const isCompact = commandText.trim().split(/\s+/)[0].toLowerCase() === '/compact';
+      let compactLine = null;
+      if (isCompact) {
+        clearModelOptions();
+        compactLine = appendSystemLine('正在压缩上下文');
+        scrollToBottom();
+        setCompactingUI(true);
+      }
       try {
         const res = await fetch('/api/commands', {
           method: 'POST',
@@ -1454,6 +1476,10 @@
           body: JSON.stringify({ command: commandText, session_id: activeSessionId }),
         });
         const data = await res.json().catch(() => ({}));
+        if (compactLine) {
+          compactLine.remove();
+          compactLine = null;
+        }
         if (!res.ok) {
           appendSystemLine('命令失败：' + (data.detail || res.status));
           scrollToBottom();
@@ -1467,17 +1493,24 @@
         } else {
           clearModelOptions();
         }
-        if (data.output) appendCommandOutput(data.output);
+        if (isCompact) {
+          if (data.output) appendSystemLine(data.output);
+        } else if (data.output) {
+          appendCommandOutput(data.output);
+        }
         scrollToBottom();
       } catch (err) {
+        if (compactLine) compactLine.remove();
         appendSystemLine('命令失败：' + err);
         scrollToBottom();
+      } finally {
+        if (isCompact) setCompactingUI(false);
       }
     }
 
     // ---------- 发送 ----------
     async function submitInput() {
-      if (running) return;
+      if (running || compacting) return;
       const text = promptInput.value.trim();
       if (!text && pendingFiles.length === 0) return;
       closeSlashMenu();
@@ -1566,6 +1599,7 @@
 
     updateModeBadge(INITIAL_AGENT_MODE);
     sendBtn.addEventListener('click', () => {
+      if (compacting) return;
       if (running) {
         cancelCurrentRun();
         return;
