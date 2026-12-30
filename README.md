@@ -8,7 +8,7 @@
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 [![Version](https://img.shields.io/badge/Version-v1.0.0-orange)]()
 
-Sebastian 是一个基于 LLM 的多 Agent 协作终端助手：主控 Agent 负责调度多个专业化子 Agent，在隔离沙箱中执行代码、操作文件、搜索网络，并具备跨会话的长期记忆能力。本项目源于一次大学课程设计，涵盖架构设计、安全防御与工程化实现等多个方面。
+Sebastian 是一个基于 LLM 的多 Agent 智能任务助手，同时提供终端 CLI 与浏览器 Web 控制台两种交互方式：主控 Agent 负责调度多个专业化子 Agent，在隔离沙箱中执行代码、操作文件、搜索网络，并具备跨会话的长期记忆能力。本项目源于一次大学课程设计，涵盖架构设计、安全防御与工程化实现等多个方面。
 
 ---
 
@@ -49,6 +49,12 @@ Sebastian 是一个基于 LLM 的多 Agent 协作终端助手：主控 Agent 负
     - [启动命令](#启动命令)
     - [对话内命令](#对话内命令)
     - [思考强度](#思考强度)
+  - [Web 模式](#web-模式)
+    - [启动与登录](#启动与登录)
+    - [会话与聊天页](#会话与聊天页)
+    - [文件上传与附件](#文件上传与附件)
+    - [HITL、中断与命令](#hitl中断与命令)
+    - [数据存储与接口](#数据存储与接口)
   - [项目结构](#项目结构)
   - [技术栈](#技术栈)
   - [许可证](#许可证)
@@ -148,7 +154,7 @@ LLM 输出 → [路径策略] 按 settings.json 的 deny_read / read_only 校验
     路径策略（settings.json） → 平台沙箱（bubblewrap / sandbox-exec）
 ```
 
-**Brain Agent（主控 Agent）** 是唯一与用户交互的顶层 Agent，其系统提示词包含：安全底线、任务规划指令、可用技能与子 Agent 清单，以及动态注入的记忆索引；各工具的使用说明则随工具的 JSON Schema 一起下发。
+**Brain Agent（主控 Agent）** 是唯一与用户交互的顶层 Agent，其系统提示词包含：安全底线、任务规划指令、可用技能与子 Agent 清单，以及动态注入的记忆索引；各工具的使用说明则随工具的 JSON Schema 一起下发。Web 模式（`src/web`）通过 FastAPI 复用同一 Brain Agent 与 Hook/压缩管线，由 `RunManager` 负责后台运行、HITL 交互、中断与定时任务消费，详见 [Web 模式](#web-模式)。
 
 ---
 
@@ -340,9 +346,10 @@ HITL 使用终端确认（`src/utils/interaction.py`）：
 
 ### 会话管理
 
-- 会话保存为 JSONL 文件：`~/.sebastian/session/{session_id}.jsonl`
+- CLI 会话保存为 JSONL 文件：`~/.sebastian/session/{session_id}.jsonl`
 - 退出时自动保存，`sebastian -s <SESSION_ID>` 恢复会话；自动保留最近 10 个会话
 - 对话内支持 `/compact` 手动压缩
+- Web 会话独立保存在 `~/.sebastian/sessions/web/{session_id}.jsonl`，`sessions` 表作索引，详见 [Web 模式](#web-模式)
 
 ### 规划/执行/免审批三模式
 
@@ -389,6 +396,8 @@ pip install -e .
 # Linux
 sudo apt install bubblewrap
 # macOS 无需安装沙箱依赖（使用系统自带 sandbox-exec）
+# Web 模式额外依赖
+pip install fastapi uvicorn jinja2 sqlmodel "pwdlib[argon2]" python-multipart
 ```
 
 运行安全相关单测：
@@ -422,6 +431,15 @@ LLM_BASE_URL=https://api.deepseek.com
 sebastian
 ```
 
+也可以以 Web 模式启动浏览器控制台：
+
+```bash
+sebastian daemon                          # 默认监听 127.0.0.1:8000
+sebastian daemon --host 0.0.0.0 --port 9000
+```
+
+浏览器打开 `http://127.0.0.1:8000`，首次登录默认管理员用户名为当前系统用户名，初始密码 `admin`，登录后会强制修改用户名/密码。Web 模式使用 FastAPI / Uvicorn / Jinja2 / SQLModel / pwdlib 等依赖，若从零安装需确保它们已安装（如 `pip install fastapi uvicorn jinja2 sqlmodel "pwdlib[argon2]" python-multipart`）。
+
 ```
 Welcome lem0ntr1！I'm Sebastian. [输入 'quit' 退出]
 
@@ -449,6 +467,7 @@ sebastian -v / --version        # 显示版本
 sebastian -s <SESSION_ID>       # 恢复指定会话
 sebastian --session <SESSION_ID>
 sebastian setup                 # API 配置向导（密钥掩码输入）
+sebastian daemon [--host 127.0.0.1] [--port 8000]   # 启动 Web 控制台（前台运行，Ctrl+C 退出）
 ```
 
 ### 对话内命令
@@ -474,6 +493,61 @@ sebastian setup                 # API 配置向导（密钥掩码输入）
 `setup` 只写入模型、API Key 与 Base URL，**不能设置思考强度**。启动后默认开启思考且为中等强度；只有对话内 `/model` 可以调整思考强度，三档为关闭 / 中等 / 最高。设置仅当前会话生效，模型仍由 `.env` 的 `LLM_MODEL` 决定。
 
 部分模型强制思考、无法关闭（如 Grok 4.x、GLM-5.3、Kimi K3、Gemini 4），`/model` 菜单会置灰并说明原因；厂商由 `LLM_BASE_URL` 自动识别。
+
+---
+
+## Web 模式
+
+`sebastian daemon` 提供与 CLI 共用同一套 Brain Agent / 工具 / Hook / 压缩管线的浏览器控制台：FastAPI 负责页面与 JSON 接口，Jinja2 服务端渲染页面，SQLModel + SQLite 负责管理员、登录会话与会话索引；交互采用「HTTP 请求 + 前端轮询」，暂不做 SSE 流式输出。
+
+### 启动与登录
+
+- 前台启动 uvicorn，启动时同步 Web 会话索引，并启动 cron 调度线程与消费线程；`Ctrl+C` 退出。
+- 首次启动时若 `admin` 表为空，自动创建管理员：用户名 = 当前系统用户名，初始密码 `admin`，`must_change_passwd=True`。
+- 登录：`GET /login` 渲染表单，`POST /login` 校验通过后写入一条 `admin_session` 记录，并向浏览器下发 `session` Cookie；首次登录会强制跳转 `/change-password`。
+- 登录态采用**服务端会话**：Cookie 只保存 `secrets.token_urlsafe(32)` 随机 token（`HttpOnly`、`SameSite=Lax`、7 天有效），服务端 `admin_session` 表保存 token、用户名与过期时间；登出会删除记录并清 Cookie，旧 token 立即失效；每次登录会顺带清理已过期会话。
+- 修改密码/用户名：校验当前密码、新密码至少 5 位、两次输入一致、用户名未被占用；支持同时修改用户名（主键），并同步 `admin_session` 中的用户名；首页提供「修改密码」链接。
+- 本地默认通过 HTTP 访问，Cookie 的 `secure=False`；对外部署时应置于 HTTPS 反向代理之后并将 `secure` 改为 `True`。
+
+### 会话与聊天页
+
+- 页面布局：左侧 1/3 为可滚动历史会话列表（新建 `＋`、重命名 `✎`、删除 `×`，点击加载历史），右侧 2/3 为消息区，底部为输入框、`+` 文件按钮以及发送/中断按钮。
+- 会话文件：`~/.sebastian/sessions/web/{session_id}.jsonl`，一行一条消息；`sessions` 表仅作索引（`session_id` / `title` / `updated_at`）。标题取首条用户消息（去掉附件标记与 `<SYSTEM_REMINDER>` 标签后截断 30 字）或由用户手动重命名（最长 80 字）；删除会话会同时删除 jsonl 与索引行。
+- 写盘策略：跳过 system 消息、去除图片 base64，采用原子替换写入；用户输入、助手消息、工具结果每次变化都会写检查点，运行结束或异常时兜底保存；加载历史时自动修复悬空 `tool_call`（补一条中断占位 tool 消息）以保持 OpenAI 消息契约。
+- 对话执行：发送后后端为该会话启动一次运行（全局同一时间只允许一个运行，重复提交返回 409）；运行期间前端每 700ms 轮询 `GET /api/runs/{run_id}`，思考内容、工具调用与工具结果随检查点写入并通过 `GET /api/sessions/{id}/messages` 增量同步；完成后完整回复（非流式）追加到页面并用内置零依赖 Markdown 渲染器显示。
+- 上下文与压缩：Web 会话同样经过 `CompactionPipeline`（每轮模型调用前评估大结果落盘 / 微压缩 / 摘要，溢出时触发反应式压缩），也支持 `/compact` 手动压缩；CLI 与 Web 会话文件相互隔离（`~/.sebastian/session/` 与 `~/.sebastian/sessions/web/`）。
+- 运行中刷新或重新打开会话：`GET /api/sessions/{id}/active-run` 返回当前运行与待处理交互，前端自动恢复轮询以及审批/提问卡片。
+
+### 文件上传与附件
+
+- 输入框左侧 `+` 支持上传任意类型文件（不支持目录），单文件上限 10 MB；服务端将内容复制到 `/tmp/sebastian_web_<随机串>_<清洗后的文件名>`，原文件不会被修改。
+- 发送时前端将每个文件的 `/tmp` 路径以 `<href='/tmp/...' />` 的形式放在用户输入之前，提示 LLM 读取对应副本；浏览器上传不会暴露本机原始路径。
+- `/tmp` 副本不会自动删除，由系统清理或后续手动处理。
+
+### HITL、中断与命令
+
+- **审批 / 提问卡片**：Web 模式下 `hitl_hook` 与 `question` 工具会把交互登记为 interaction 并阻塞等待，前端在输入框上方弹出与输入框等宽的卡片；点击允许/拒绝/提交回答后调用 `/api/interactions/{id}/resolve`，成功后卡片消失。交互默认 300 秒超时。
+- **中断**：运行中「发送」按钮变为实心方块，点击调用 `POST /api/runs/{run_id}/cancel`；流式输出、等待审批/提问可立即中断，正在阻塞执行的工具会在返回后、下一轮模型调用前停止；被跳过的工具调用会补「已中断」tool 响应，运行状态标记为 `cancelled`。
+- **斜杠命令**：输入框支持 `/` 补全，提交后通过 `POST /api/commands` 执行，支持 `/help`、`/tools`、`/cron`、`/background`、`/model`、`/compact`、`/plan`、`/approvals`、`/yolo`；Web 不提供 `/quit`、`/exit`（使用侧栏退出登录）。`/model` 无参数会给出三档思考强度选项卡片，可点击或直接输入 `/model <编号>` / 数字编号切换；`/plan` 与 `/yolo` 会在输入框前显示 `[PLAN]` / `[YOLO]` 标识。
+- **定时任务**：Web 进程启动时同样会启动 cron 调度与消费线程；到期任务在固定的「定时任务会话」（`CRON_SESSION_ID`）中执行并写入 Web 会话文件，刷新页面即可在左侧看到；Plan 模式下 cron 临时以 Build 执行，结束后恢复 Plan；若定时任务需要工具审批，打开该会话即可看到卡片。
+
+### 数据存储与接口
+
+Web 数据库为 `src/web/database/sessions.db`（SQLite），包含三张表：`admin`（管理员，用户名主键、Argon2id 密码哈希、强制改密标记）、`admin_session`（登录会话 token、用户名、时间戳与过期时间）、`sessions`（Web 会话索引）。会话消息正文保存在 `~/.sebastian/sessions/web/*.jsonl`。
+
+主要路由：
+
+| 类型 | 路由 | 说明 |
+|------|------|------|
+| 页面 | `GET/POST /login`、`POST /logout` | 登录 / 退出；表单 `x-www-form-urlencoded`，成功 303 跳转，失败 400 重渲染 |
+| 页面 | `GET /`、`GET/POST /change-password` | 会话列表与聊天页 / 修改密码 |
+| 会话 | `POST /api/sessions`、`PATCH /api/sessions/{id}`、`DELETE /api/sessions/{id}` | 新建、重命名、删除（执行中返回 409） |
+| 会话 | `GET /api/sessions/{id}/messages`、`GET /api/sessions/{id}/active-run` | 历史消息 / 当前运行与待处理交互 |
+| 运行 | `POST /api/sessions/{id}/runs`、`GET /api/runs/{id}`、`POST /api/runs/{id}/cancel` | 发起对话（202）、轮询状态、中断 |
+| 交互 | `GET /api/runs/{id}/interactions`、`POST /api/interactions/{id}/resolve` | 查询并提交审批/提问结果 |
+| 其他 | `POST /api/uploads`、`POST /api/commands` | 上传文件、执行斜杠命令 |
+
+JSON 接口未登录返回 `401`，未完成首次改密返回 `403`；错误统一为 `{"detail": "..."}`。更完整的字段与状态机说明见 `.trae/documents/Web前端API契约.md`。
 
 ---
 
@@ -547,6 +621,20 @@ Sebastian/
 │   │   ├── cron_job_manager.py     # cron 调度线程/队列/持久化
 │   │   └── load_prompt.py          # 提示词片段加载
 │   │
+│   ├── web/                        # Web 模式（FastAPI + Jinja2 + SQLModel）
+│   │   ├── app.py                  # 页面与 JSON API 路由
+│   │   ├── daemon.py               # `sebastian daemon` 入口（uvicorn + cron 调度）
+│   │   ├── database/
+│   │   │   └── sql_manager.py      # SQLModel 模型与 SQLManager（admin/admin_session/sessions）
+│   │   ├── service/                # 业务层
+│   │   │   ├── login.py            # 密码校验
+│   │   │   ├── account.py          # 改密 / 改名
+│   │   │   ├── session.py          # 登录会话与认证依赖
+│   │   │   ├── web_session.py      # Web 会话 jsonl 读写、标题与消息契约修复
+│   │   │   ├── run_manager.py      # 后台运行 Agent、HITL 交互、中断、cron 消费
+│   │   │   └── commands.py         # Web 斜杠命令
+│   │   └── templates/              # Jinja2 页面（base/login/change_password/index）
+│   │
 │   └── logs/
 │       └── app_log.py              # 日志（写入 ~/.sebastian/logs/）
 ```
@@ -559,12 +647,15 @@ Sebastian/
 ├── .settings.json      # 子Agent配置（首次从 src/settings.json 复制）
 ├── skills/             # 技能文档（SKILL.md）
 ├── .memory/            # MEMORY.md 索引 + 条目文件
-├── session/            # 会话存档（JSONL，保留最近10个）
+├── session/            # CLI 会话存档（JSONL，保留最近10个）
+├── sessions/web/       # Web 会话存档（JSONL，每个会话一个文件）
 ├── logs/               # 应用日志
 ├── .scheduled_jobs.json  # 持久化定时任务
 ├── .transcripts/       # 上下文压缩时的对话存档
 └── .task_outputs/      # 大工具结果落盘
 ```
+
+Web 模式数据库默认位于项目内的 `src/web/database/sessions.db`；上传的文件副本位于 `/tmp/sebastian_web_*`。
 
 ---
 
@@ -581,10 +672,12 @@ Sebastian/
 | **网页搜索** | DuckDuckGo（ddgs）+ 百度搜索（baidusearch，降级） |
 | **网页正文提取** | ddgs + requests + beautifulsoup4 + lxml（降级） |
 | **MCP 客户端** | fastmcp（stdlib + MCP SDK，stdio 传输） |
+| **Web 框架** | FastAPI + Uvicorn（Jinja2 服务端模板，无前端构建步骤） |
+| **Web 认证与存储** | 服务端 Session（SQLModel + SQLite，pwdlib Argon2id） |
 | **配置管理** | python-dotenv |
 | **构建系统** | setuptools |
 
-依赖控制原则：核心依赖保持精简，仅保留代码实际使用的 pip 包——CLI/LLM/配置类（typer、prompt_toolkit、openai、python-dotenv）、网页搜索与正文提取降级类（ddgs、baidusearch、requests、beautifulsoup4、lxml）、以及 MCP 客户端（fastmcp）合计 10 个，按需内置。
+依赖控制原则：核心依赖保持精简，仅保留代码实际使用的 pip 包——CLI/LLM/配置类（typer、prompt_toolkit、openai、python-dotenv）、网页搜索与正文提取降级类（ddgs、baidusearch、requests、beautifulsoup4、lxml）、MCP 客户端（fastmcp）；Web 模式额外使用 fastapi、uvicorn、jinja2、sqlmodel、pwdlib[argon2]、python-multipart。
 
 ---
 
